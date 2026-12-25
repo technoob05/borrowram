@@ -1,112 +1,134 @@
 # borrowram
 
-**Your laptop is out of memory. GitHub has a spare machine.**
+**Your laptop is out of memory. Free machines are not.**
 
-Coding agents start builds and tests without checking whether your laptop can hold them. `borrowram` checks first. When memory is low, it stops the heavy command and tells the agent to run it on a GitHub Actions machine instead. The output, the exit code and the changed files come back to your folder.
+Coding agents start builds, renders and transcriptions without checking whether your laptop can hold them. `borrowram` checks first. When memory is low, it stops the heavy command and tells the agent to run it on a free Colab, Kaggle or GitHub machine. The output, the exit code and the changed files come back to your folder.
 
-You need no server, no cloud account and no card. You need a GitHub repo and one Python file with no dependencies.
+It is one Python file with no dependencies. You need no server and no card.
 
 ```console
-$ borrowram run -- python3 demo/big_job.py 6
-borrowram: sending python3 demo/big_job.py 6 to a GitHub machine
-borrowram: in progress (17s)
-borrowram: completed (27s)
-...
-6 GB held
-borrowram: exit 0, 3.4s on the machine, 41s in total, largest process 6154 MB, 0 file(s) back
+$ borrowram run --on kaggle -- python3 frames.py
+borrowram: sending 3 file(s), 1.1 MB to a Kaggle machine (31 GB memory, account me)
+borrowram: complete (54s)
+(2400, 720, 1280, 3) 6.2 GB of frames
+borrowram: exit 0, 22.8s on the machine, 73s in total, largest process 12717 MB, 1 file(s) back
 ```
+
+## Which machine
+
+| | Memory | GPU | Good for | Sign in with |
+|---|---|---|---|---|
+| Colab (default) | 12 GB | T4 with `--gpu` | Scripts, renders, transcription | `colab` command line tool |
+| Kaggle | 31 GB | Not used here | The largest jobs | `kaggle` command line tool |
+| GitHub Actions | 8 GB private, 16 GB public | No | The repo's own builds and tests | `gh auth login` |
+
+Choose with `--on colab`, `--on kaggle` or `--on github`. Without `--on`, builds and tests in a repo with a `.borrowram.json` file go to GitHub and everything else goes to Colab.
 
 ## Install
 
-You need Python 3.9 or later, git, and the [GitHub CLI](https://cli.github.com) signed in with `gh auth login`.
+You need Python 3.9 or later, git, and at least one of the three tools in the table above.
 
 ```sh
 git clone https://github.com/technoob05/borrowram
 ln -s "$PWD/borrowram/borrowram.py" ~/.local/bin/borrowram
+uv tool install google-colab-cli
 ```
 
-Try it in any repo you can push to:
+To let Claude Code use it whenever memory is low:
 
 ```sh
-borrowram run -- pytest -q
+borrowram install --sandbox
+borrowram init --everywhere --never ~/private-folder
 ```
 
-To let Claude Code use it when memory is low:
+`install` adds one check to `~/.claude/settings.json` and keeps a copy of the old file. `--sandbox` lets only `borrowram run` and `borrowram transcribe` work outside Claude's command sandbox, which otherwise blocks the sign-in tools on a Mac. Files in a `--never` folder are never sent. To turn the check on for one repo only, run `borrowram init` there instead.
+
+## Commands
 
 ```sh
-borrowram install
-cd your-repo && borrowram init
-```
-
-`install` adds one check to `~/.claude/settings.json` and keeps a copy of the old file. The check does nothing in repos where you have not run `init`.
-
-If you use Claude Code's command sandbox on a Mac, it blocks the GitHub CLI. Add this to `~/.claude/settings.json`, so that only this one command runs outside the sandbox:
-
-```json
-"sandbox": { "enabled": true, "excludedCommands": ["borrowram run *"] }
-```
-
-## What happens
-
-1. Claude is about to run a heavy command, for example `pytest`.
-2. If less than 3 GB is available, the check refuses it and shows the `borrowram run` command to use.
-3. Claude runs that command, and your normal permission rules apply to it.
-4. Your folder, with unsaved work, goes to a temporary branch. Your own branch and staged files do not change.
-5. The job runs. Changed files come back, and the temporary branch is deleted.
-
-If you edited a file while the job was running, your version stays. The other version is saved next to it as `name.borrowram`.
-
-## What is using my memory?
-
-```sh
+borrowram run -- python3 heavy.py
+borrowram run --gpu -- python3 train.py
+borrowram transcribe talk.mp4 --format srt
+borrowram slim CHAT_ID
 borrowram doctor
 ```
 
-It groups memory use by app. The agent is not always the cause. On the laptop this was written for, five Claude processes used 0.5 GB and the extensions of one VS Code window used 4.0 GB.
+**run** keeps the same folder paths on the other machine. It sends your folder, the files your command names, and the files your scripts name or import. Lean, LaTeX and Blender are installed there when the command needs them.
+
+**transcribe** runs Whisper large v3 turbo on a free GPU, so no model is loaded on your laptop. It writes the text next to each file.
+
+**slim** makes a small copy of a long Claude Code chat. See the next section.
+
+**doctor** groups memory use by app and lists long chats that are open.
+
+## When VS Code is the problem
+
+Claude Code in VS Code loads the whole chat file into memory for each open tab. `/compact` does not make that file smaller ([issue 97230](https://github.com/anthropics/claude-code/issues/97230)). We measured about 1.2 to 1.3 MB of memory for each MB of chat, for each load.
+
+`slim` copies the part after the last `/compact`, plus the messages Claude kept. In our test the copy gave Claude the same number of message tokens as the original, 62.8k. The old chat is not changed. You cannot scroll back to earlier messages in the copy, so keep the old file.
+
+## What happens when memory is low
+
+1. Claude is about to run a heavy command.
+2. If less than 3 GB is available, the check refuses builds, tests, local models and Blender. Below 1.5 GB it also refuses Python scripts. It shows the `borrowram` command to use.
+3. Claude runs that command, and your normal permission rules apply to it.
+4. Changed files come back. If you edited a file meanwhile, your version stays and the other one is saved as `name.borrowram`.
+5. The machine is released. On Kaggle and GitHub the uploaded copy is deleted.
 
 ## Settings
 
-`.borrowram.json` in your repo. Every key is optional.
+`~/.config/borrowram.json` is for every folder and `.borrowram.json` is for one repo. Every key is optional.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `setup` | empty | Command that installs what your project needs |
-| `get` | `[]` | Ignored files to bring back, for example `build/*.pdf` |
-| `low_memory_mb` | `3000` | The check acts below this much available memory |
-| `heavy` | common build and test tools | Patterns for commands that count as heavy |
-| `runner` | `ubuntu-latest` | GitHub machine to use |
-| `timeout_minutes` | `30` | Stop the job after this long |
+| `low_memory_mb` | `3000` | Refuse heavy commands below this |
+| `very_low_memory_mb` | `1500` | Also refuse Python scripts below this |
+| `everywhere` | `false` | Check in every folder |
+| `never` | `[]` | Folders whose files are never sent |
+| `heavy`, `apps` | common tools | Patterns for commands that count as heavy |
+| `max_send_mb` | `200` | Above this, large files are listed and not sent. Add them with `--send` |
 | `max_return_mb` | `50` | Bring nothing back if changes are larger than this |
-| `allow_public` | `false` | Allow use in a public repo |
+| `timeout_minutes` | `30` | Stop the job after this long |
+| `get` | `[]` | GitHub only: ignored files to bring back |
+| `runner` | `ubuntu-latest` | GitHub only: machine to use |
+| `allow_public` | `false` | GitHub only: allow use in a public repo |
+| `kaggle`, `kaggle_push` | the normal commands | Kaggle only: other commands to call |
+
+## Tested on real machines
+
+| Job | Where | Result | Total time |
+|---|---|---|---|
+| Python job with a 12.7 GB peak | Kaggle | Passed | 73 s |
+| The same job | Colab | Ran out of memory, with a clear message | 44 s |
+| 7 short clips to text | Colab T4 | Passed | 88 s |
+| 82 s video to subtitles | Colab T4 | Passed | 66 s |
+| Blender render with Cycles | Colab | Passed | 71 s |
+| Blender render with Eevee | Colab | Passed, but slow without a GPU | 307 s |
+| Lean project | Colab | Passed | 44 s |
+| LaTeX essay, including the LaTeX install | Colab | Passed | 206 s |
+| 12 GB job in a public repo | GitHub | Passed | 50 s |
+| 14 GB job in a private repo | GitHub | Failed, with a clear message | 63 s |
 
 ## Limits
 
-- **Memory.** GitHub gives 8 GB to private repos and 16 GB to public ones. In our tests on a private repo, a 7 GB job finished and a 14 GB job failed.
-- **Start time.** The smallest job took 26 seconds in total. Each job starts on a clean machine and runs `setup` again. For a 10 second test, your laptop is faster.
-- **Linux only by default.** Mac programs will not run there.
-- **Output comes at the end.** The live log is on the page that `borrowram` prints.
-- **Ignored files stay home.** Data that git ignores is not sent.
-- **Minutes.** Private repos use your included Actions minutes.
+- **Start time.** Every job starts on a clean machine. The quickest took 13 seconds in total. For a short job, your laptop is faster.
+- **Linux.** Mac programs do not run there.
+- **Free services change.** Colab and Kaggle limit free use and can refuse a machine.
+- **One Colab job at a time** for each type of machine. Others wait.
+- **Live output** on Colab only. Kaggle and GitHub show it at the end.
+- **It cannot shrink an app that is already open.** `doctor` tells you which one to close.
 
 ## Safety
 
-- It refuses to send files that look like secrets, such as `.env`, private keys and common tokens. This check is simple and can miss things.
-- It refuses public repos unless you allow it, because your unsaved work would be visible for a short time.
-- Your repo's other workflows are left out of the temporary branch, so they do not start.
-- Local git hooks do not run for the temporary push.
-
-GitHub's terms allow Actions for building and testing the project in that repo. They do not allow it as a general free computer. Use `borrowram` for the repo's own work.
+- It refuses to send files that look like secrets, such as `.env`, private keys and common tokens. This check is simple and can miss things. Use `--never` for private folders.
+- It refuses public repos on GitHub unless you allow it, because unsaved work would be visible for a short time.
+- Files from the other machine are only written inside the job's own folders.
+- GitHub's terms allow Actions for the project in that repo, not as a general free computer. That is why other jobs go to Colab or Kaggle.
 
 ## Other tools
 
-If you have a server or pay for a cloud, these do more:
-
-| Tool | Runs on | Starts by itself when memory is low |
-|---|---|---|
-| borrowram | GitHub Actions | Yes |
-| [Crabbox](https://github.com/openclaw/crabbox) | Many clouds, Codespaces, your own machines | Not described in its README |
-| [rch](https://github.com/Dicklesworthstone/remote_compilation_helper) | Your own workers | Sends builds whatever the memory |
-| [shunt](https://github.com/PVasileff/shunt) | Your own SSH hosts | Sends every command after you switch |
+If you have a server or pay for a cloud, these do more: [Crabbox](https://github.com/openclaw/crabbox) (many clouds and your own machines), [rch](https://github.com/Dicklesworthstone/remote_compilation_helper) (builds on your own workers) and [shunt](https://github.com/PVasileff/shunt) (your own SSH hosts).
 
 ## Tests
 

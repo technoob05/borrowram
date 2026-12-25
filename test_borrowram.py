@@ -3,6 +3,7 @@ import io
 import json
 import os
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -33,6 +34,9 @@ class Repo(unittest.TestCase):
         sh(self.work, "git", "commit", "-qm", "first")
         sh(self.work, "git", "push", "-q", "-u", "origin", "main")
         self.private = True
+        home = mock.patch.object(b, "HOME_CONFIG", self.base / "home.json")
+        home.start()
+        self.addCleanup(home.stop)
         self.during = lambda: None
 
     def write(self, name, text):
@@ -55,7 +59,7 @@ class Repo(unittest.TestCase):
              mock.patch.object(b, "wait_for_run", self.fake_machine), mock.patch.object(b, "cancel", lambda *a: None), \
              contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
-                self.code = b.run(command, kw.pop("cwd", self.work), **kw)
+                self.code = b.run_github(command, kw.pop("cwd", self.work), **kw)
             finally:
                 out.flush()
                 self.out, self.err = out.buffer.getvalue().decode(), err.getvalue()
@@ -175,6 +179,128 @@ class Repo(unittest.TestCase):
         data = json.loads(s.read_text())
         self.assertEqual(data["model"], "x")
         self.assertEqual(len(data["hooks"]["PreToolUse"]), 2)
+
+
+class Remote(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()
+        self.job = self.base / "job"
+        self.job.mkdir()
+        for name, value in (("HOME_CONFIG", self.base / "home.json"), ("CHATS", self.base / "chats")):
+            patch = mock.patch.object(b, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def pick(self, command, **kw):
+        files, programs, left, named = b.pick_files(command, str(self.job), None, kw.get("send", []), kw.get("limit", 200))
+        return {os.path.relpath(p, self.base) for p in files}, left
+
+    def test_files_named_inside_a_script_are_sent(self):
+        (self.job / "a.py").write_text("open('../clip.mp4'); import helper")
+        (self.job / "helper.py").write_text("X = '../more.bin'")
+        (self.base / "clip.mp4").write_bytes(b"v")
+        (self.base / "more.bin").write_bytes(b"m")
+        (self.base / "other.bin").write_bytes(b"o")
+        self.assertEqual(self.pick("python3 a.py")[0], {"job/a.py", "job/helper.py", "clip.mp4", "more.bin"})
+
+    def test_large_file_is_reported_not_sent(self):
+        (self.job / "a.py").write_text("1")
+        (self.job / "big.npy").write_bytes(b"0" * 3 * 2**20)
+        files, left = self.pick("python3 a.py", limit=2)
+        self.assertEqual(files, {"job/a.py"})
+        self.assertEqual(left, [str(self.job / "big.npy")])
+        self.assertIn("job/big.npy", self.pick("python3 a.py", limit=2, send=["big.npy"])[0])
+
+    def test_never_list_and_secrets_stop_before_sending(self):
+        (self.job / "a.py").write_text("1")
+        with mock.patch.object(b, "on_colab", side_effect=AssertionError("sent")):
+            (self.job / ".env").write_text("A=1")
+            with self.assertRaisesRegex(b.Stop, "secret"):
+                b.run_remote("python3 a.py", self.job)
+            (self.job / ".env").unlink()
+            b.HOME_CONFIG.write_text(json.dumps({"never": [str(self.job)]}))
+            with self.assertRaisesRegex(b.Stop, "never list"):
+                b.run_remote("python3 a.py", self.job)
+
+    def test_only_safe_changes_come_back(self):
+        kept = self.job / "kept.txt"
+        kept.write_text("mine, edited later")
+        pack = self.base / "out.tar"
+        with tarfile.open(pack, "w") as t:
+            for name in (self.job / "new.txt", kept, self.base / "outside.txt", self.job / ".git" / "config"):
+                info = tarfile.TarInfo("files" + str(name))
+                info.size = 6
+                t.addfile(info, io.BytesIO(b"theirs"))
+        with tarfile.open(pack) as t:
+            done, aside = b.bring_back(t, {str(kept): (1, 1)}, [[str(self.job), True]])
+        self.assertEqual(done, [str(self.job / "new.txt")])
+        self.assertEqual(kept.read_text(), "mine, edited later")
+        self.assertEqual((self.job / "kept.txt.borrowram").read_text(), "theirs")
+        self.assertFalse((self.base / "outside.txt").exists())
+        self.assertFalse((self.job / ".git").exists())
+
+    def test_kaggle_files_are_deleted_when_the_job_does_not_start(self):
+        calls = self.base / "calls"
+        fake = self.base / "kaggle"
+        fake.write_text("#!/bin/sh\necho \"$1 $2\" >> %s\ncase \"$1 $2\" in 'config view') echo '- username: me';; 'datasets status') echo ready;; 'kernels push') echo no; exit 1;; esac\n" % calls)
+        fake.chmod(0o755)
+        (self.job / "a.py").write_text("1")
+        b.HOME_CONFIG.write_text(json.dumps({"kaggle": str(fake), "kaggle_push": str(fake) + " kernels push {dir}"}))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(b.Stop, "did not start"):
+            b.run_remote("python3 a.py", self.job, on="kaggle")
+        self.assertEqual(calls.read_text().splitlines()[-1], "datasets delete")
+
+    def test_tools_are_set_up_when_needed(self):
+        self.assertIn("elan", b.full_setup("cd x && lake build", "", ""))
+        self.assertIn("latexmk", b.full_setup("latexmk -pdf a.tex", "", "pip install x"))
+        self.assertEqual(b.full_setup("python3 a.py", "", ""), "")
+
+    def test_slim_keeps_the_part_after_the_last_compact(self):
+        old = "11111111-1111-4111-8111-111111111111"
+        ids = ["%08d-0000-4000-8000-000000000000" % i for i in range(6)]
+        rows = [{"uuid": ids[i], "parentUuid": ids[i - 1] if i else None, "type": "user", "sessionId": old, "text": "row%d" % i} for i in range(3)]
+        rows.append({"uuid": ids[3], "parentUuid": None, "type": "system", "subtype": "compact_boundary", "sessionId": old, "compactMetadata": {"preservedSegment": {"headUuid": ids[2], "tailUuid": ids[2]}}})
+        rows.append({"uuid": ids[4], "parentUuid": ids[3], "type": "user", "sessionId": old, "text": "summary"})
+        chat = b.CHATS / "p" / (old + ".jsonl")
+        chat.parent.mkdir(parents=True)
+        chat.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
+        before, out = chat.read_bytes(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            b.slim("1111")
+        new = out.getvalue().split()[-1]
+        copy = [json.loads(x) for x in (chat.parent / (new + ".jsonl")).read_text().splitlines()]
+        self.assertEqual([r["uuid"] for r in copy], ids[2:5])
+        self.assertEqual({r["sessionId"] for r in copy}, {new})
+        self.assertEqual(chat.read_bytes(), before)
+
+    def test_hook_everywhere(self):
+        def ask(command, free):
+            err = io.StringIO()
+            with mock.patch.object(b, "available_mb", lambda: free), contextlib.redirect_stderr(err):
+                return b.hook(io.StringIO(json.dumps({"cwd": str(self.job), "tool_input": {"command": command}}))), err.getvalue()
+        self.assertEqual(ask("whisper-cli -f a.wav", 500)[0], 0)
+        with contextlib.redirect_stderr(io.StringIO()):
+            b.init_everywhere([])
+        self.assertIn("borrowram transcribe", ask("whisper-cli -f a.wav", 2000)[1])
+        self.assertEqual(ask("/Applications/Blender.app/Contents/MacOS/Blender -b -P s.py", 2000)[0], 2)
+        self.assertEqual(ask("cat > a.sh <<'E'\nmake\nE\nls", 500)[0], 0)
+        self.assertEqual(ask("cat > a.sh <<'E'\nls\nE\nmake", 500)[0], 2)
+        self.assertEqual(ask("python3 small.py", 2000)[0], 0)
+        self.assertEqual(ask("python3 small.py", 1000)[0], 2)
+        self.assertEqual(ask("ls", 100)[0], 0)
+        with contextlib.redirect_stderr(io.StringIO()):
+            b.init_everywhere([str(self.job)])
+        self.assertEqual(ask("python3 small.py", 1000)[0], 0)
+
+    def test_install_can_open_the_sandbox_for_borrowram_only(self):
+        s = self.base / "settings.json"
+        s.write_text(json.dumps({"sandbox": {"enabled": True}}))
+        with contextlib.redirect_stderr(io.StringIO()):
+            b.install(s, Path("/x/borrowram.py"), True)
+            b.install(s, Path("/x/borrowram.py"), True)
+        self.assertEqual(json.loads(s.read_text())["sandbox"], {"enabled": True, "excludedCommands": ["borrowram run *", "borrowram transcribe *"]})
 
 
 if __name__ == "__main__":
