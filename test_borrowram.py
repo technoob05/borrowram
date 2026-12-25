@@ -489,6 +489,45 @@ print('last line')
         os.killpg(job["group"], 9)
         shutil.rmtree(folder)
 
+    def test_a_job_waits_until_it_is_watched(self):
+        mark = self.job / "ran"
+        code = "import borrowram as b, os\nb.leash = lambda group: os._exit(9)\nb.guard('touch ran', %r)" % str(self.job)
+        subprocess.run([sys.executable, "-c", code], cwd=Path(b.__file__).parent, env=dict(os.environ, HOME=str(self.base)))
+        time.sleep(0.5)
+        self.assertFalse(mark.exists())
+
+    def test_all_results_or_none(self):
+        def back(names, strict):
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode="w") as t:
+                for name in names:
+                    m = tarfile.TarInfo("files" + str(self.job / name))
+                    m.size = 3
+                    t.addfile(m, io.BytesIO(b"new"))
+            data.seek(0)
+            with tarfile.open(fileobj=data) as t:
+                return b.bring_back(t, {str(self.job / "a.txt"): b.stamp(self.job / "a.txt")}, [[str(self.job), True]], all_or_none=strict)
+        (self.job / "a.txt").write_text("old")
+        (self.job / "a.txt").chmod(0o600)
+        (self.job / "blocked").write_text("a file, not a folder")
+        with self.assertRaisesRegex(b.Stop, "no file here was changed"):
+            back(["a.txt", "blocked/x"], True)
+        self.assertEqual((self.job / "a.txt").read_text(), "old")
+        done, aside = back(["a.txt", "blocked/x"], False)
+        self.assertEqual((len(done), len(aside), (self.job / "a.txt").read_text()), (1, 1, "new"))
+        self.assertEqual((self.job / "a.txt").stat().st_mode & 0o777, 0o600)
+
+    def test_a_codespace_is_not_forgotten(self):
+        gh = self.base / "bin" / "gh"
+        gh.parent.mkdir(exist_ok=True)
+        for script, notes in (("exit 0", 0), ('[ "$*" = "codespace list -L 1" ]', 1)):
+            gh.write_text("#!/bin/sh\n%s\n" % script)
+            gh.chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": "%s:%s" % (gh.parent, os.environ["PATH"])}), contextlib.redirect_stderr(io.StringIO()):
+                with contextlib.suppress(b.NoMachine), b.codespace():
+                    pass
+            self.assertEqual(len(list(b.LEFT.glob("*"))), notes)
+
     def test_a_job_is_frozen_at_its_own_limit(self):
         code, out, err = self.rescue(settings={"rescue_mb": 0, "freeze_mb": 350})
         self.assertEqual(code, 0, err)
@@ -572,9 +611,9 @@ print('last line')
 
     def test_commands_are_read_like_a_shell(self):
         heavy = b.DEFAULTS["heavy"]
-        for text in ("if ! pytest -q; then :; fi", "for i in 1 2; do make; done", "timeout -s KILL 60 pytest", "sudo -u root make", "env -u FOO pytest", 'FOO="a b" pytest', "bash -o pipefail -c 'pytest'", "eval 'pytest -q'", "2>log pytest", "go -C sub test ./...", "docker compose build", "pnpm exec vitest run", "cargo +nightly build", "python -u -m pytest", ".venv/bin/python -m pytest", "uv run --with x pytest", "find . -exec pytest {} +", 'echo "$(pytest)"', "echo `make`", "x=$(make)", "(cd a && make)"):
+        for text in ("if ! pytest -q; then :; fi", "for i in 1 2; do make; done", "timeout -s KILL 60 pytest", "sudo -u root make", "env -u FOO pytest", 'FOO="a b" pytest', "bash -o pipefail -c 'pytest'", "eval 'pytest -q'", "2>log pytest", "go -C sub test ./...", "docker compose build", "pnpm exec vitest run", "cargo +nightly build", "python -u -m pytest", ".venv/bin/python -m pytest", "uv run --with x pytest", "find . -exec pytest {} +", 'echo "$(pytest)"', "echo `make`", "x=$(make)", "(cd a && make)", "cat <<EOF\nit's $(make)\nEOF"):
             self.assertTrue(b.is_heavy(text, heavy), text)
-        for text in ("echo 'a; pytest'", 'git commit -m "fix; make tests pass"', "ls # ; make", "grep -E '(jest|make)' f", "ssh host 'cd x && make'", "make -n", "rm -f make", "echo it\\'s make", "echo 'open", 'echo "$(ls', "a" * 9 + "$((1+2))"):
+        for text in ("echo 'a; pytest'", 'git commit -m "fix; make tests pass"', "ls # ; make", "grep -E '(jest|make)' f", "ssh host 'cd x && make'", "make -n", "rm -f make", "echo it\\'s make", "echo 'open", 'echo "$(ls', "a" * 9 + "$((1+2))", "cat <<'EOF'\n$(make)\nEOF", "cat <<EOF\nmake\nEOF"):
             self.assertFalse(b.is_heavy(text, heavy), text)
 
     @unittest.skipIf(os.path.exists("/.dockerenv"), "this is a container")

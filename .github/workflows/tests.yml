@@ -37,6 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: python3 proofs/lifecycle.py
+      - run: python3 proofs/rescue.py
       - run: |
           curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           cd proofs && ~/.elan/bin/lean Merge.lean | tee out.txt

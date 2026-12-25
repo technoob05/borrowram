@@ -343,7 +343,15 @@ def put(path, source, mode, still=None):
             os.unlink(part)
 
 
+def local_mode(path, mode):
+    with contextlib.suppress(OSError):
+        now = os.stat(path).st_mode & 0o777
+        return now | (now & 0o444) >> 2 if mode & 0o100 else now
+    return mode
+
+
 def keep_both(path, body, mode):
+    mode = local_mode(path, mode)
     for i in range(1, 1000):
         name = "%s.borrowram%s" % (path, "-%d" % i if i > 1 else "")
         with contextlib.suppress(FileExistsError):
@@ -353,6 +361,7 @@ def keep_both(path, body, mode):
 
 
 def write_back(path, body, mode, still):
+    mode = local_mode(path, mode)
     with contextlib.suppress(FileExistsError):
         if put(path, io.BytesIO(body), mode, still):
             return None
@@ -750,8 +759,22 @@ def set_aside(path):
     raise Stop("too many unfinished copies of %s" % path)
 
 
-def bring_back(archive, sent, watch, job_wrote=lambda path: False):
-    done, aside = [], []
+def stage(path, body):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if os.path.isdir(path):
+        raise IsADirectoryError("a folder has this name")
+    trial = tempfile.TemporaryFile(dir=os.path.dirname(path))
+    try:
+        trial.write(body)
+        trial.flush()
+    except BaseException:
+        trial.close()
+        raise
+    return trial
+
+
+def bring_back(archive, sent, watch, job_wrote=lambda path: False, all_or_none=False):
+    done, aside, ready = [], [], []
     allowed = [(os.path.join(base, ""), deep) for base, deep in watch]
     for m in archive:
         if not m.isfile() or not m.name.startswith("files/"):
@@ -763,14 +786,28 @@ def bring_back(archive, sent, watch, job_wrote=lambda path: False):
         if not inside or not real_ok or os.path.islink(path) or "/.git/" in path:
             aside.append(path + " (outside the job folder, not copied)")
             continue
-        body, mode = archive.extractfile(m).read(), 0o755 if m.mode & 0o100 else 0o644
+        ready.append((path, archive.extractfile(m).read(), 0o755 if m.mode & 0o100 else 0o644))
+    trials, fit = [], []
+    try:
+        for path, body, mode in ready:
+            try:
+                trials.append(stage(path, body))
+                fit.append((path, body, mode))
+            except OSError as e:
+                if all_or_none:
+                    raise Stop("cannot write %s (%s), so no file here was changed" % (path, e))
+                aside.append("%s (cannot be written: %s)" % (path, e))
+    finally:
+        for trial in trials:
+            trial.close()
+    for path, body, mode in fit:
 
         def untouched():
             with contextlib.suppress(OSError):
                 return sent.get(path) == stamp(path)
             return False
 
-        exists = os.path.lexists(path)
+        exists, mode = os.path.lexists(path), local_mode(path, mode)
         if exists and not untouched() and job_wrote(path):
             aside.append(set_aside(path) + " (what the stopped job had written so far)")
             exists = False
@@ -958,19 +995,23 @@ def codespace():
             raise NoMachine("GitHub needs your permission once. Run: gh auth refresh -h github.com -s codespace")
         return p.returncode, p.stdout.strip() if p.returncode == 0 else p.stderr.strip()
 
+    ask("list", "-L", "1")
     label = "borrowram-" + uuid.uuid4().hex[:10]
-    with remember(["bash", "-c", "gh codespace list --json name,displayName --jq '.[] | select(.displayName == \"%s\") | .name' | xargs -I{} gh codespace delete -f -c {}" % label]) as keep:
+    clean = ["bash", "-c", "set -o pipefail; gh codespace list --json name,displayName --jq '.[] | select(.displayName == \"%s\") | .name' | xargs -I{} gh codespace delete -f -c {}" % label]
+    with remember(clean) as keep:
         say("starting a GitHub Codespace, this takes a minute or two")
-        code, name = ask("create", "-R", "github/codespaces-blank", "-m", "basicLinux32gb", "-d", label, "--idle-timeout", "10m", "--retention-period", "1h", "--default-permissions")
-        if code:
-            raise NoMachine("GitHub gave no Codespace: " + name[-300:])
+        keep.append("not deleted yet")
+        code = None
         try:
+            code, name = ask("create", "-R", "github/codespaces-blank", "-m", "basicLinux32gb", "-d", label, "--idle-timeout", "10m", "--retention-period", "1h", "--default-permissions")
+            if code:
+                raise NoMachine("GitHub gave no Codespace: " + name[-300:])
             yield ["gh", "codespace", "ssh", "-c", name, "--", "sudo", "env", "BORROWRAM_DISPOSABLE=1", "bash"]
         finally:
-            keep.append("not deleted yet")
-            if ask("delete", "-f", "-c", name)[0] == 0:
-                keep.clear()
-            else:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                if subprocess.run(clean, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120).returncode == 0 and code is not None:
+                    keep.clear()
+            if keep:
                 say("GitHub did not confirm the delete. The next borrowram command tries again")
 
 
@@ -1029,7 +1070,7 @@ def run_remote(command, cwd, on="colab", send=(), gpu=False, frozen=None):
             wrote = (lambda path: frozen["started"] - 1 <= os.stat(path).st_mtime <= frozen["frozen"]) if frozen else (lambda path: False)
             if frozen and result["too_big"]:
                 raise Stop("changed files total %s MB, over max_return_mb, so nothing here was changed" % result["return_mb"])
-            done, aside = ([], []) if frozen and result["exit"] else bring_back(t, files, watch, wrote)
+            done, aside = ([], []) if frozen and result["exit"] else bring_back(t, files, watch, wrote, bool(frozen))
     if result["stage"] == "setup":
         say("the setup step failed, so the command did not run")
     if result["exit"] == 137:
@@ -1152,7 +1193,7 @@ WRAPPERS = {
 
 
 def split_commands(text):
-    text = re.sub(r"(<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n).*?\n\s*\2(?=\n|$)", r"\1", text, flags=re.S)
+    text = re.sub(r"(<<-?\s*(['\"]?)(\w+)\2[^\n]*\n)(.*?)\n\s*\3(?=\n|$)", lambda m: m.group(1) + ("" if m.group(2) else ': "%s"' % m.group(4).replace('"', "")), text, flags=re.S)
     found, words, word, i = [], [], None, 0
 
     def inner(start):
@@ -1333,12 +1374,14 @@ def peaks():
 def remember_peak(command, cwd, mb):
     with contextlib.suppress(OSError):
         PEAKS.parent.mkdir(parents=True, exist_ok=True)
-        known = peaks()
-        known.pop(peak_key(command, cwd), None)
-        known[peak_key(command, cwd)] = mb
-        part = PEAKS.with_name("peaks-" + uuid.uuid4().hex)
-        part.write_text(json.dumps(dict(list(known.items())[-500:])))
-        os.replace(part, PEAKS)
+        with open(PEAKS.with_name("peaks.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            known = peaks()
+            known.pop(peak_key(command, cwd), None)
+            known[peak_key(command, cwd)] = mb
+            part = PEAKS.with_name("peaks-" + uuid.uuid4().hex)
+            part.write_text(json.dumps(dict(list(known.items())[-500:])))
+            os.replace(part, PEAKS)
 
 
 def guard(command, cwd, **changes):
@@ -1358,14 +1401,18 @@ def guard(command, cwd, **changes):
             job["copied"] = True
     with open(folder / "alive", "w") as alive, open(folder / "out", "wb") as out, open(folder / "err", "wb") as err:
         fcntl.flock(alive, fcntl.LOCK_EX)
-        p = subprocess.Popen(["bash", "-c", 'bash -c "$1"; echo $? > "$2"', "borrowram", command, str(folder / "exit")], cwd=cwd, stdin=subprocess.DEVNULL if sys.stdin is None or sys.stdin.isatty() else None, stdout=out, stderr=err, pass_fds=[alive.fileno()], start_new_session=True)
+        gate, go = os.pipe()
+        p = subprocess.Popen(["bash", "-c", 'read -r _ <&%d || exit; exec %d<&-; bash -c "$1"; echo $? > "$2"' % (gate, gate), "borrowram", command, str(folder / "exit")], cwd=cwd, stdin=subprocess.DEVNULL if sys.stdin is None or sys.stdin.isatty() else None, stdout=out, stderr=err, pass_fds=[alive.fileno(), gate], start_new_session=True)
+    os.close(gate)
     job["group"] = p.pid
-    return follow(job, config)
+    line = leash(p.pid)
+    os.write(go, b"go\n")
+    os.close(go)
+    return follow(job, config, line)
 
 
-def follow(job, config, again=False):
+def follow(job, config, line, again=False):
     folder, group = Path(job["folder"]), job["group"]
-    line = leash(group)
     done = [job.get("out", 0), job.get("err", 0)]
 
     def show():
@@ -1480,8 +1527,9 @@ def thaw(folder):
         if not alive:
             raise Stop("that job is no longer there")
         config = dict(load_config(find_root(job["cwd"]) or Path(job["cwd"])), rescue_mb=300, freeze_mb=0, agree=False)
+        line = leash(job["group"])
         os.killpg(job["group"], signal.SIGCONT)
-        return follow(job, config, True)
+        return follow(job, config, line, True)
 
 
 def drop(folder):
