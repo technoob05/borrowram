@@ -22,10 +22,11 @@ import time
 import uuid
 from pathlib import Path
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 CONFIG = ".borrowram.json"
 HOME_CONFIG = Path.home() / ".config" / "borrowram.json"
 PAUSE = Path.home() / ".cache" / "borrowram" / "paused-until"
+PEAKS = Path.home() / ".cache" / "borrowram" / "peaks.json"
 LEFT = Path.home() / ".cache" / "borrowram" / "left"
 CHATS = Path.home() / ".claude" / "projects"
 EXTENSIONS = Path.home() / ".vscode" / "extensions"
@@ -44,6 +45,10 @@ DEFAULTS = {
     "allow_public": False,
     "max_send_mb": 200,
     "very_low_memory_mb": 1500,
+    "rescue": False,
+    "rescue_mb": 1000,
+    "agree": False,
+    "then": [],
     "everywhere": False,
     "never": [],
     "on": "auto",
@@ -57,7 +62,7 @@ DEFAULTS = {
         r"make", r"ninja", r"cmake\s+--build", r"latexmk", r"mvn", r"(\./)?gradlew?", r"docker\s+build",
     ],
 }
-PERSONAL = {"on", "machines", "kaggle", "kaggle_push"}
+PERSONAL = {"on", "machines", "then", "agree", "rescue", "kaggle", "kaggle_push"}
 SECRET_NAMES = [".env", ".env.*", "*.pem", "*.key", "*.p12", "id_rsa*", "id_ed25519*", "credentials.json", "kaggle*.json", "access_token", ".netrc", ".npmrc", ".pypirc"]
 SECRET_OK = [".env.example", ".env.sample", ".env.template", "*.pub"]
 SECRET_TEXT = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\s|\\r|\\n){1,4}(?:Proc-Type|[A-Za-z0-9+/]{20})|\bgh[pousr]_[A-Za-z0-9]{36}|\bgithub_pat_[A-Za-z0-9_]{60,}|\bsk-ant-[A-Za-z0-9_-]{20,}|\bAKIA[0-9A-Z]{16}\b|\bhf_[A-Za-z0-9]{30,}|\bKGAT_[A-Za-z0-9]{20,}|\bAIza[0-9A-Za-z_-]{35}|\bsk-proj-[A-Za-z0-9_-]{20,}|\bxox[abprs]-[0-9A-Za-z-]{20,}")
@@ -136,6 +141,10 @@ git("push", "--quiet", "origin", commit + ":refs/heads/" + job["branch"] + "-out
 
 
 class Stop(Exception):
+    pass
+
+
+class NoMachine(Stop):
     pass
 
 
@@ -584,7 +593,7 @@ def stamp(path):
             size += len(part)
 
 
-def pick_files(command, cwd, root, extra, limit_mb):
+def pick_files(command, cwd, root, extra, limit_mb, mark=stamp):
     base = str(root or cwd)
     if root:
         listed = git(root, "ls-files", "-co", "--exclude-standard", "-z").decode("utf-8", "surrogateescape").split("\0")
@@ -608,7 +617,7 @@ def pick_files(command, cwd, root, extra, limit_mb):
                     if reason != "near":
                         programs.append(path)
                     return
-            want[path] = stamp(path)
+            want[path] = mark(path)
 
     named = named_paths(command, cwd)
     for p in named | {os.path.abspath(os.path.join(cwd, x)) for x in extra}:
@@ -668,11 +677,11 @@ def has_secret(path):
 
 def refuse_secrets(files):
     bad = []
-    for path in files:
+    for path, copy in files.items():
         name = os.path.basename(path)
         if any(fnmatch.fnmatch(name, p) for p in SECRET_NAMES) and not any(fnmatch.fnmatch(name, p) for p in SECRET_OK):
             bad.append(path + " (looks like a secret)")
-        elif has_secret(path):
+        elif has_secret(copy):
             bad.append(path + " (contains a key or token)")
     if bad:
         raise Stop("nothing was sent. Move these files away or add them to .gitignore:\n  " + "\n  ".join(bad[:20]))
@@ -696,7 +705,7 @@ def colab(*args, timeout=600):
     try:
         p = subprocess.run(["colab", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, errors="replace", timeout=timeout)
     except FileNotFoundError:
-        raise Stop("the Colab command line tool is missing. Install it with: uv tool install google-colab-cli")
+        raise NoMachine("the Colab command line tool is missing. Install it with: uv tool install google-colab-cli")
     except subprocess.TimeoutExpired:
         raise Stop("Colab did not answer in time")
     noise = ("version of Colab", "colab update", "uv tool install", "enable_update_check")
@@ -720,7 +729,7 @@ def machine(gpu):
             try:
                 code, text = colab("new", "-s", name, *(["--gpu", "T4"] if gpu else []), timeout=300)
                 if code or "READY" not in text:
-                    raise Stop("Colab gave no machine. Try again later, or use --on kaggle or your own machine. It said: " + " ".join(re.sub(r"[│╭╮╰╯─]+", " ", text[-400:]).split()))
+                    raise NoMachine("Colab gave no machine. Try again later, or use --on kaggle or your own machine. It said: " + " ".join(re.sub(r"[│╭╮╰╯─]+", " ", text[-400:]).split()))
                 yield name
             finally:
                 keep.append("not stopped yet")
@@ -730,7 +739,17 @@ def machine(gpu):
                     keep.clear()
 
 
-def bring_back(archive, sent, watch):
+def set_aside(path):
+    for i in range(1, 1000):
+        name = "%s.unfinished%s" % (path, "-%d" % i if i > 1 else "")
+        with contextlib.suppress(FileExistsError):
+            os.link(path, name)
+            os.unlink(path)
+            return name
+    raise Stop("too many unfinished copies of %s" % path)
+
+
+def bring_back(archive, sent, watch, job_wrote=lambda path: False):
     done, aside = [], []
     allowed = [(os.path.join(base, ""), deep) for base, deep in watch]
     for m in archive:
@@ -751,6 +770,9 @@ def bring_back(archive, sent, watch):
             return False
 
         exists = os.path.lexists(path)
+        if exists and not untouched() and job_wrote(path):
+            aside.append(set_aside(path) + " (what the stopped job had written so far)")
+            exists = False
         other = keep_both(path, body, mode) if exists and not untouched() else write_back(path, body, mode, untouched if exists else None)
         if other:
             aside.append(other + " (your own copy was kept)")
@@ -861,6 +883,7 @@ OWN = r'''
 {
 [ -e /.dockerenv ] || [ -e /run/.containerenv ] || [ -n "$CODESPACES$BORROWRAM_DISPOSABLE" ] || { echo "@MARK@ refused"; exit 1; }
 command -v python3 >/dev/null && command -v timeout >/dev/null || { echo "@MARK@ python"; exit 1; }
+echo "@MARK@ ready"
 head -c @PACK@ > /tmp/borrowram-in.tar.gz
 head -c @BOOT@ > /tmp/borrowram-boot.py
 timeout -k 10 @SECONDS@ python3 /tmp/borrowram-boot.py < /dev/null
@@ -880,7 +903,7 @@ def on_own(job, pack, back, minutes, note, name, words):
     try:
         p = subprocess.Popen(words, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     except OSError as e:
-        raise Stop("cannot start the machine %s: %s" % (name, e))
+        raise NoMachine("cannot start the machine %s: %s" % (name, e))
 
     def feed():
         with contextlib.suppress(OSError), p.stdin, open(pack, "rb") as f:
@@ -891,6 +914,7 @@ def on_own(job, pack, back, minutes, note, name, words):
     threading.Thread(target=feed, daemon=True).start()
     clock = threading.Timer(minutes * 60 + 600, p.kill)
     clock.start()
+    ready = False
     try:
         for line in p.stdout:
             if not line.startswith(mark.encode()):
@@ -898,6 +922,9 @@ def on_own(job, pack, back, minutes, note, name, words):
                 sys.stdout.buffer.flush()
                 continue
             answer = line.split()[1:]
+            if answer == [b"ready"]:
+                ready = True
+                continue
             if answer == [b"refused"]:
                 raise Stop("%s is not a throwaway machine, so nothing was sent. Start a container there, for example: ssh HOST docker run --rm -i python:3.13 bash" % name)
             if answer == [b"python"]:
@@ -909,25 +936,62 @@ def on_own(job, pack, back, minutes, note, name, words):
             with contextlib.suppress(subprocess.TimeoutExpired):
                 p.wait(20)
             return
+        if not ready:
+            raise NoMachine("%s did not answer" % name)
     finally:
         clock.cancel()
         p.kill()
         p.wait()
 
 
-def run_remote(command, cwd, on="colab", send=(), gpu=False):
+@contextlib.contextmanager
+def codespace():
+    def ask(*args, timeout=300):
+        try:
+            p = subprocess.run(["gh", "codespace", *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout)
+        except FileNotFoundError:
+            raise NoMachine("the GitHub CLI is missing. Install it from https://cli.github.com and run: gh auth login")
+        except subprocess.TimeoutExpired:
+            raise NoMachine("GitHub Codespaces did not answer in time")
+        if "codespace\" scope" in p.stderr:
+            raise NoMachine("GitHub needs your permission once. Run: gh auth refresh -h github.com -s codespace")
+        return p.returncode, p.stdout.strip() if p.returncode == 0 else p.stderr.strip()
+
+    label = "borrowram-" + uuid.uuid4().hex[:10]
+    with remember(["bash", "-c", "gh codespace list --json name,displayName --jq '.[] | select(.displayName == \"%s\") | .name' | xargs -I{} gh codespace delete -f -c {}" % label]) as keep:
+        say("starting a GitHub Codespace, this takes a minute or two")
+        code, name = ask("create", "-R", "github/codespaces-blank", "-m", "basicLinux32gb", "-d", label, "--idle-timeout", "10m", "--retention-period", "1h", "--default-permissions")
+        if code:
+            raise NoMachine("GitHub gave no Codespace: " + name[-300:])
+        try:
+            yield ["gh", "codespace", "ssh", "-c", name, "--", "sudo", "env", "BORROWRAM_DISPOSABLE=1", "bash"]
+        finally:
+            keep.append("not deleted yet")
+            if ask("delete", "-f", "-c", name)[0] == 0:
+                keep.clear()
+            else:
+                say("GitHub did not confirm the delete. The next borrowram command tries again")
+
+
+def run_remote(command, cwd, on="colab", send=(), gpu=False, frozen=None):
     if gpu and on != "colab":
         raise Stop("--gpu works on Colab only. For your own machine, put the GPU in its command, for example docker run --gpus all")
     cwd = os.path.abspath(cwd)
     root = find_root(cwd)
     config = load_config(root or Path(cwd))
-    if on not in ("colab", "kaggle") and on not in config["machines"]:
+    if on not in ("colab", "kaggle", "codespace") and on not in config["machines"]:
         raise Stop("no machine is called %s. Add it under machines in %s" % (on, HOME_CONFIG))
-    files, programs, left, named = pick_files(command, cwd, root, send, config["max_send_mb"])
+    if frozen:
+        files, programs, left, named = {}, frozen["programs"], frozen["left"], frozen["named"]
+        copies = {path: os.path.join(frozen["folder"], "files", str(i)) for i, path in enumerate(frozen["files"])}
+        files = {path: stamp(copy) for path, copy in copies.items()}
+    else:
+        files, programs, left, named = pick_files(command, cwd, root, send, config["max_send_mb"])
+        copies = {path: path for path in files}
     for path in [cwd, *files]:
         if is_blocked(path, config):
             raise Stop("%s is on your never list, so nothing was sent" % path)
-    refuse_secrets(files)
+    refuse_secrets(copies)
     total = sum(x[0] for x in files.values())
     if total > 2 * 2**30:
         raise Stop("%.1f GB to send is too much. Name only the files the command needs" % (total / 2**30))
@@ -947,9 +1011,12 @@ def run_remote(command, cwd, on="colab", send=(), gpu=False):
         pack, back = os.path.join(tmp, "in.tar.gz"), os.path.join(tmp, "out.tar.gz")
         with tarfile.open(pack, "w:gz", compresslevel=1, dereference=True) as t:
             for path in sorted(files):
-                t.add(path, path, recursive=False)
+                t.add(copies[path], path, recursive=False)
         if on == "kaggle":
             on_kaggle(job, pack, back, minutes, note, config)
+        elif on == "codespace":
+            with codespace() as words:
+                on_own(job, pack, back, minutes, note, "a GitHub Codespace", words)
         elif on != "colab":
             on_own(job, pack, back, minutes, note, on, shlex.split(config["machines"][on]))
         else:
@@ -958,7 +1025,8 @@ def run_remote(command, cwd, on="colab", send=(), gpu=False):
             raise Stop("the job stopped with no result. It may have used all the memory of that machine, or more than %d minutes" % minutes)
         with tarfile.open(back) as t:
             result = json.load(t.extractfile("result.json"))
-            done, aside = bring_back(t, files, watch)
+            wrote = (lambda path: frozen["started"] - 1 <= os.stat(path).st_mtime <= frozen["frozen"]) if frozen else (lambda path: False)
+            done, aside = bring_back(t, files, watch, wrote)
     if result["stage"] == "setup":
         say("the setup step failed, so the command did not run")
     if result["exit"] == 137:
@@ -1036,19 +1104,27 @@ def demo():
     return code
 
 
-def run(command, cwd, on="auto", get=(), send=(), gpu=False, allow_public=False):
-    if on == "auto" and not gpu:
-        on = load_config(find_root(cwd) or Path(cwd))["on"]
+def run(command, cwd, on="auto", get=(), send=(), gpu=False, allow_public=False, frozen=None):
+    root = find_root(cwd)
+    config = load_config(root or Path(cwd))
+    order = [on]
     if on == "auto":
-        root = find_root(cwd)
-        on = "colab"
-        if root and not gpu and not send and (root / CONFIG).exists() and shutil.which("gh") and is_heavy(command, load_config(root)["heavy"]):
-            on = "github"
-    if on == "github":
-        if gpu or send:
-            raise Stop("--gpu and --send need Colab or Kaggle")
-        return run_github(command, cwd, get, allow_public)
-    return run_remote(command, cwd, on, send, gpu)
+        first = "colab" if gpu else config["on"]
+        if first == "auto":
+            github = root and not frozen and not send and (root / CONFIG).exists() and shutil.which("gh") and is_heavy(command, config["heavy"])
+            first = "github" if github else "colab"
+        order = [first] if gpu else list(dict.fromkeys([first, *config["then"], *config["machines"]]))
+    for i, place in enumerate(order):
+        try:
+            if place == "github":
+                if gpu or send or frozen:
+                    raise Stop("--gpu, --send and frozen jobs need another machine than GitHub Actions")
+                return run_github(command, cwd, get, allow_public)
+            return run_remote(command, cwd, place, send, gpu, frozen)
+        except NoMachine as e:
+            if i + 1 == len(order):
+                raise
+            say("%s. Trying %s" % (str(e).rstrip("."), order[i + 1]))
 
 
 def available_mb():
@@ -1060,10 +1136,324 @@ def available_mb():
     return int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text()).group(1)) // 1024
 
 
+SHELLS = {"sh", "bash", "zsh", "dash"}
+WORDS_BEFORE = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time"}
+WRAPPERS = {
+    "sudo": "-u -g -h -p -C", "env": "-u -C -S", "command": "", "exec": "-a", "nohup": "", "nice": "-n", "caffeinate": "-t -w", "timeout": "-k -s --signal --kill-after",
+    "stdbuf": "-i -o -e", "xargs": "-n -P -I -L -s -d -E", "npx": "-p --package", "bunx": "", "uvx": "--from --with -p --python",
+    "uv run": "--with --python -p --extra --group --project --directory --env-file", "poetry run": "", "pnpm exec": "", "npm exec": "", "yarn exec": "", "pipx run": "--spec --python",
+}
+
+
+def split_commands(text):
+    text = re.sub(r"(<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n).*?\n\s*\2(?=\n|$)", r"\1", text, flags=re.S)
+    found, words, word, i = [], [], None, 0
+
+    def inner(start):
+        depth, j = 1, start
+        while j < len(text) and depth:
+            depth += {"(": 1, ")": -1}.get(text[j], 0)
+            j += 1
+        found.extend(split_commands(text[start:j - 1 if not depth else j]))
+        return j
+
+    while i <= len(text):
+        c = text[i] if i < len(text) else "\n"
+        if c in " \t\n;&|()`" or c == "#" and word is None:
+            if word is not None:
+                words.append(word)
+                word = None
+            if c == "#":
+                while i < len(text) and text[i] != "\n":
+                    i += 1
+                continue
+            if c not in " \t" and words:
+                found.append(words)
+                words = []
+        elif c == "\\":
+            i += 1
+            if text[i:i + 1] != "\n":
+                word = (word or "") + text[i:i + 1]
+        elif c == "'":
+            end = text.find("'", i + 1)
+            end = len(text) if end < 0 else end
+            word = (word or "") + text[i + 1:end]
+            i = end
+        elif c == '"':
+            word = word or ""
+            i += 1
+            while i < len(text) and text[i] != '"':
+                if text[i] == "\\":
+                    i += 1
+                elif text.startswith("$(", i):
+                    i = inner(i + 2)
+                    continue
+                word += text[i:i + 1]
+                i += 1
+        elif text.startswith("$(", i):
+            word = word or ""
+            i = inner(i + 2)
+            continue
+        elif c in "<>":
+            word = None if word is None or word.isdigit() else words.append(word)
+            m = re.match(r"[<>&|]+\s*", text[i:])
+            i += m.end()
+            while i < len(text) and text[i] not in " \t\n;&|()<>":
+                i += 1
+            continue
+        else:
+            word = (word or "") + c
+        i += 1
+    return found
+
+
+def skip_options(words, with_value=""):
+    values = set(with_value.split())
+    while words and words[0][:1] in ("-", "+") and len(words[0]) > 1:
+        words = words[2:] if words[0] in values else words[1:]
+    return words
+
+
+def plain_commands(text, depth=0):
+    for words in split_commands(text):
+        while words:
+            if words[0] in WORDS_BEFORE or re.match(r"\w+=", words[0]):
+                words = words[1:]
+                continue
+            name = os.path.basename(words[0])
+            if name == "for" or name == "case":
+                break
+            two = " ".join([name, *words[1:2]])
+            if name == "command" and words[1:2] in (["-v"], ["-V"]):
+                break
+            if two in WRAPPERS or name in WRAPPERS:
+                key = two if two in WRAPPERS else name
+                words = skip_options(words[len(key.split()):], WRAPPERS[key])
+                if name == "timeout":
+                    words = words[1:]
+                continue
+            if name in SHELLS or name == "eval":
+                rest = words[1:]
+                at = next((i for i, w in enumerate(rest) if re.fullmatch(r"-[a-z]*c", w)), None)
+                if name == "eval" and depth < 5:
+                    yield from plain_commands(" ".join(rest), depth + 1)
+                elif at is not None and depth < 5:
+                    yield from plain_commands(" ".join(rest[at + 1:at + 2]), depth + 1)
+                else:
+                    yield [name, *rest]
+                break
+            if name == "find" and "-exec" in words:
+                words = words[words.index("-exec") + 1:]
+                continue
+            if re.fullmatch(r"[Pp]ython[\d.]*", name):
+                rest = skip_options([w for w in words[1:]], "-W -X") if "-m" not in words else words[words.index("-m") + 1:]
+                if "-m" in words and rest:
+                    words = rest
+                    continue
+                yield ["python", *rest]
+                break
+            if name in ("go", "cargo", "docker", "make", "npm", "pnpm", "yarn", "lake"):
+                rest = skip_options(words[1:], "-C --prefix --filter --manifest-path -f --dir --workspace -w --context")
+                if name == "docker" and rest[:1] == ["compose"]:
+                    rest = skip_options(rest[1:], "-f -p --profile")
+                yield [name, *rest] if name != "make" else [name, *words[1:]]
+                break
+            yield [name, *words[1:]]
+            break
+
+
 def is_heavy(command, patterns):
-    command = re.sub(r"(<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n).*?\n\s*\2(?=\n|$)", r"\1", command, flags=re.S)
-    launch = r"(?:^|[\n;&|(]|\b(?:ba|z|da)?sh\s+-\w*c\s+['\"])\s*(?:(?:\w+=\S*|(?:time|nice|env|sudo|command(?!\s+-[vV])|exec|nohup|caffeinate|timeout|uv\s+run|poetry\s+run|npx|bunx|python3?\s+-m)(?:\s+(?:-[\w=.-]+|\d+[smhd]?))*)\s+)*(?:\S*/)?(?:%s)(?=\s|$|[;&|)'\"])(?![^\n;&|]*\s(?:--help|--version|-h)(?=\s|$))"
-    return any(re.search(launch % p, command) for p in patterns)
+    for words in plain_commands(command):
+        asks = {"--help", "--version", "-h"} | ({"-n", "--dry-run"} if words[0] == "make" else set())
+        if words[0] != "borrowram" and not asks & set(words) and any(re.match("(?:%s)(?=\\s|$)" % p, " ".join(words)) for p in patterns):
+            return True
+    return False
+
+
+def runs_script(command):
+    return any(words[0] == "python" and any(w.endswith(".py") for w in words[1:2]) for words in plain_commands(command))
+
+
+def group_mb(group):
+    if sys.platform != "darwin":
+        total = 0
+        for stat in Path("/proc").glob("[0-9]*/stat"):
+            with contextlib.suppress(OSError, ValueError, IndexError):
+                if int(stat.read_text().rsplit(")", 1)[1].split()[2]) == group:
+                    total += int(re.search(r"RssAnon:\s+(\d+)", stat.with_name("status").read_text()).group(1))
+        return total // 1024
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+    pids = (ctypes.c_int * 4096)()
+    total = 0
+    for pid in pids[:max(lib.proc_listpgrppids(group, pids, ctypes.sizeof(pids)), 0)]:
+        buf = (ctypes.c_uint64 * 64)()
+        if pid and lib.proc_pid_rusage(pid, 2, ctypes.byref(buf)) == 0:
+            total += buf[9]
+    return total // 2**20
+
+
+def copy_file(source, target):
+    if sys.platform == "darwin" and ctypes.CDLL(None).clonefile(os.fsencode(source), os.fsencode(target), 0) == 0:
+        return
+    shutil.copy2(source, target)
+
+
+def leash(group):
+    end, mine = os.pipe()
+    if os.fork():
+        os.close(end)
+        return mine
+    os.setsid()
+    os.close(mine)
+    quiet = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(quiet, fd)
+    if not os.read(end, 1):
+        with contextlib.suppress(OSError):
+            os.killpg(group, signal.SIGKILL)
+    os._exit(0)
+
+
+def peak_key(command, cwd):
+    return hashlib.sha256((str(cwd) + "\n" + command).encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def peaks():
+    with contextlib.suppress(OSError, ValueError):
+        return json.loads(PEAKS.read_text())
+    return {}
+
+
+def remember_peak(command, cwd, mb):
+    with contextlib.suppress(OSError):
+        PEAKS.parent.mkdir(parents=True, exist_ok=True)
+        known = peaks()
+        known.pop(peak_key(command, cwd), None)
+        known[peak_key(command, cwd)] = mb
+        part = PEAKS.with_name("peaks-" + uuid.uuid4().hex)
+        part.write_text(json.dumps(dict(list(known.items())[-500:])))
+        os.replace(part, PEAKS)
+
+
+def guard(command, cwd):
+    cwd = os.path.abspath(cwd)
+    root = find_root(cwd)
+    config = load_config(root or Path(cwd))
+    folder = Path(tempfile.mkdtemp(prefix="borrowram-job-"))
+    (folder / "files").mkdir()
+    job = {"folder": str(folder), "command": command, "cwd": cwd, "started": time.time(), "peak": 0, "files": []}
+    if not is_blocked(cwd, config):
+        files, job["programs"], job["left"], job["named"] = pick_files(command, cwd, root, [], config["max_send_mb"], lambda path: (os.path.getsize(path),))
+        job["left"], job["named"] = job["left"][:50], sorted(job["named"])
+        if sum(x[0] for x in files.values()) <= 2 * 2**30:
+            for i, path in enumerate(files):
+                copy_file(path, folder / "files" / str(i))
+            job["files"] = list(files)
+            job["copied"] = True
+    with open(folder / "alive", "w") as alive, open(folder / "out", "wb") as out, open(folder / "err", "wb") as err:
+        fcntl.flock(alive, fcntl.LOCK_EX)
+        p = subprocess.Popen(["bash", "-c", 'bash -c "$1"; echo $? > "$2"', "borrowram", command, str(folder / "exit")], cwd=cwd, stdin=subprocess.DEVNULL if sys.stdin is None or sys.stdin.isatty() else None, stdout=out, stderr=err, pass_fds=[alive.fileno()], start_new_session=True)
+    job["group"] = p.pid
+    return follow(job, config)
+
+
+def follow(job, config):
+    folder, group = Path(job["folder"]), job["group"]
+    line = leash(group)
+    done = [job.get("out", 0), job.get("err", 0)]
+
+    def show():
+        for i, (name, stream) in enumerate((("out", sys.stdout), ("err", sys.stderr))):
+            with open(folder / name, "rb") as f:
+                f.seek(done[i])
+                for part in iter(lambda: f.read(2**20), b""):
+                    stream.buffer.write(part)
+                    done[i] += len(part)
+            stream.flush()
+
+    try:
+        while True:
+            with contextlib.suppress(ChildProcessError):
+                os.waitpid(group, os.WNOHANG)
+            ended = (folder / "exit").exists() and (folder / "exit").read_text().strip()
+            with try_lock(folder / "alive") as gone:
+                if gone and not ended:
+                    ended = (folder / "exit").read_text().strip() if (folder / "exit").exists() else "137"
+            show()
+            if ended:
+                os.write(line, b"k")
+                shutil.rmtree(folder, ignore_errors=True)
+                if ended == "137":
+                    say("the job was killed. If memory was full, borrowram run sends it to another machine")
+                return int(ended)
+            size = group_mb(group)
+            job["peak"] = max(job["peak"], size)
+            free = available_mb()
+            if free < config["rescue_mb"] and size > 300:
+                os.killpg(group, signal.SIGSTOP)
+                show()
+                job.update(frozen=time.time(), out=done[0], err=done[1])
+                (folder / "job.json").write_text(json.dumps(job))
+                os.write(line, b"k")
+                break
+            time.sleep(0.25)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.killpg(group, signal.SIGKILL)
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    finally:
+        os.close(line)
+    say("only %.1f GB of memory is left. The job is frozen at %.1f GB, not killed" % (free / 1024, size / 1024))
+    if not job.get("copied"):
+        say("its files may not be sent from here. Close some apps, then go on with: borrowram thaw " + str(folder))
+        return 75
+    if config["agree"] or sys.stdin and sys.stdin.isatty():
+        with contextlib.suppress(OSError):
+            LEFT.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryFile(dir=LEFT.parent):
+                pass
+            return finish(str(folder))
+    print("Finish it on a free machine, from the files as they were when it started:\n  borrowram finish %s\n"
+          "Or close some apps and let it go on here:\n  borrowram thaw %s\n"
+          "Use one of these as the whole command and allow up to 10 minutes. Do not start the job again: it would fill the memory again." % (folder, folder), file=sys.stderr)
+    return 75
+
+
+def frozen_job(folder):
+    try:
+        job = json.loads((Path(folder) / "job.json").read_text())
+    except (OSError, ValueError):
+        raise Stop("no frozen job in %s" % folder)
+    job["folder"] = str(folder)
+    with try_lock(Path(folder) / "alive") as gone:
+        return job, not gone
+
+
+def finish(folder, on="auto"):
+    job, alive = frozen_job(folder)
+    try:
+        code = run(job["command"], job["cwd"], on, frozen=job)
+    except BaseException:
+        if alive:
+            say("the job is still frozen here. Try again, or let it go on with: borrowram thaw " + str(folder))
+        raise
+    if alive:
+        with contextlib.suppress(OSError):
+            os.killpg(job["group"], signal.SIGKILL)
+    remember_peak(job["command"], job["cwd"], job["peak"])
+    shutil.rmtree(folder, ignore_errors=True)
+    say("finished there, so the frozen copy here was closed")
+    return code
+
+
+def thaw(folder):
+    job, alive = frozen_job(folder)
+    if not alive:
+        raise Stop("that job is no longer there")
+    config = dict(load_config(find_root(job["cwd"]) or Path(job["cwd"])), rescue_mb=300)
+    os.killpg(job["group"], signal.SIGCONT)
+    return follow(job, config)
 
 
 def paused():
@@ -1089,13 +1479,15 @@ def hook(stream):
         opted = config["everywhere"] or ((root or Path(cwd)) / CONFIG).exists()
         if not command or not opted or is_blocked(cwd, config) or paused():
             return 0
-        command = re.sub(r"""(^|[\n;&|(])\s*(?:\S*/)?borrowram\s(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^;&|\n'"\\])*""", r"\1", command, flags=re.S)
         free = available_mb()
-        if free >= config["low_memory_mb"]:
+        known = next((mb for text in (command, *map(" ".join, plain_commands(command))) for mb in [peaks().get(peak_key(text, os.path.abspath(cwd)))] if mb), 0)
+        if free >= config["low_memory_mb"] and free > known + config["rescue_mb"]:
+            if config["rescue"] and (is_heavy(command, config["heavy"] + config["apps"]) or runs_script(command)):
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": dict(data["tool_input"], command="borrowram guard -- " + shlex.quote(command))}}))
             return 0
         app = is_heavy(command, config["apps"])
-        script = free < config["very_low_memory_mb"] and re.search(r"python[\d.]*\s[^\n;|&]*\.py\b", command)
-        if not app and not script and not is_heavy(command, config["heavy"]):
+        script = free < config["very_low_memory_mb"] and runs_script(command)
+        if not known and not app and not script and not is_heavy(command, config["heavy"]):
             return 0
     except Exception:
         return 0
@@ -1108,10 +1500,10 @@ def hook(stream):
     if app is False and "\n" in command.strip():
         advice = "borrowram run -- 'THE HEAVY STEP'"
         after = "Your command has several steps. Write files and make edits here first, then send only the heavy step. " + after
-    print("Only %.1f GB of memory is available on this computer, so this heavy command was not started.\n"
+    print("Only %.1f GB of memory is available on this computer%s, so this heavy command was not started.\n"
           "Run it on a free machine instead. Use this as the whole command, with no cd, pipe or other command around it, and allow up to 10 minutes:\n  %s\n%s\n"
           "The user turned borrowram on for this folder, so sending the files this command needs is allowed.\n"
-          "Do not look for a way to run it here: it can freeze this computer. If borrowram itself fails, stop and tell the user what it said." % (free / 1024, advice, after), file=sys.stderr)
+          "Do not look for a way to run it here: it can freeze this computer. If borrowram itself fails, stop and tell the user what it said." % (free / 1024, " and this command ran out of it at %.1f GB last time" % (known / 1024) if known else "", advice, after), file=sys.stderr)
     return 2
 
 
@@ -1123,7 +1515,7 @@ def install(settings, script, sandbox=False):
         groups.append({"matcher": "Bash", "hooks": [{"type": "command", "command": "%s %s hook" % (shlex.quote(sys.executable), shlex.quote(str(script))), "timeout": 10}]})
     if sandbox:
         outside = data.setdefault("sandbox", {}).setdefault("excludedCommands", [])
-        for rule in ("borrowram run *", "borrowram transcribe *"):
+        for rule in ("borrowram run *", "borrowram transcribe *", "borrowram finish *"):
             if rule not in outside:
                 outside.append(rule)
     if json.dumps(data) == before:
@@ -1298,6 +1690,13 @@ def main(argv=None):
     p.add_argument("--get", action="append", default=[], metavar="GLOB", help="also bring back this ignored file, for example build/*.pdf")
     p.add_argument("--allow-public", action="store_true", help="allow this in a public repo")
     p.add_argument("command", nargs=argparse.REMAINDER)
+    p = sub.add_parser("guard", help="run a command here, and freeze it instead of letting it fill the memory")
+    p.add_argument("command", nargs=argparse.REMAINDER)
+    p = sub.add_parser("finish", help="finish a frozen job on a free machine")
+    p.add_argument("--on", default="auto", metavar="MACHINE")
+    p.add_argument("folder")
+    p = sub.add_parser("thaw", help="let a frozen job go on here")
+    p.add_argument("folder")
     p = sub.add_parser("transcribe", help="turn audio or video into text on a free GPU")
     p.add_argument("files", nargs="+")
     p.add_argument("--language", help="for example en or vi. Found by itself if left out")
@@ -1336,7 +1735,12 @@ def main(argv=None):
             return init(root)
         signal.signal(signal.SIGTERM, signal.default_int_handler)
         signal.signal(signal.SIGHUP, signal.default_int_handler)
-        clean_left()
+        if args.action != "guard":
+            clean_left()
+        if args.action == "finish":
+            return finish(args.folder, args.on)
+        if args.action == "thaw":
+            return thaw(args.folder)
         if args.action == "demo":
             return demo()
         if args.action == "transcribe":
@@ -1344,7 +1748,10 @@ def main(argv=None):
         words = args.command[1:] if args.command[:1] == ["--"] else args.command
         if not words:
             raise Stop("no command given. Example: borrowram run -- pytest -q")
-        return run(words[0] if len(words) == 1 else shlex.join(words), os.getcwd(), args.on, args.get, args.send, args.gpu, args.allow_public)
+        text = words[0] if len(words) == 1 else shlex.join(words)
+        if args.action == "guard":
+            return guard(text, os.getcwd())
+        return run(text, os.getcwd(), args.on, args.get, args.send, args.gpu, args.allow_public)
     except Stop as e:
         say(str(e))
         return 125
