@@ -16,8 +16,8 @@
 
 Coding agents start builds, tests and scripts without checking whether your laptop can hold them. `borrowram` watches the job. If memory runs out, the job stops where it is, another machine runs it from the files as they were at the start, and the output, the exit code and the changed files come back to your folder. With Claude Code, it also remembers the command and sends it away at once when it would not fit again.
 
-<p align="center"><a href="https://cdn.jsdelivr.net/gh/technoob05/borrowram@media/borrowram-film-2.mp4"><img src="assets/film.jpg" width="80%" alt="Watch the film: a ram freezes a job that is too heavy for a laptop and finishes it on another machine"></a><br>
-<b><a href="https://cdn.jsdelivr.net/gh/technoob05/borrowram@media/borrowram-film-2.mp4">Watch the 109 second film</a></b>, with sound. Vertical: <a href="https://cdn.jsdelivr.net/gh/technoob05/borrowram@media/borrowram-short-2.mp4">English</a>, <a href="https://cdn.jsdelivr.net/gh/technoob05/borrowram@media/borrowram-short-vi-2.mp4">Tiếng Việt</a></p>
+<p align="center"><a href="https://cdn.jsdelivr.net/gh/technoob05/borrowram@media/borrowram-film-3.mp4"><img src="assets/film.jpg" width="80%" alt="Watch the film: a ram freezes a job that is too heavy for a laptop and finishes it on another machine"></a><br>
+<b><a href="https://cdn.jsdelivr.net/gh/technoob05/borrowram@media/borrowram-film-3.mp4">Watch the 118 second film</a></b>, with sound. Vertical: <a href="https://cdn.jsdelivr.net/gh/technoob05/borrowram@media/borrowram-short-2.mp4">English</a>, <a href="https://cdn.jsdelivr.net/gh/technoob05/borrowram@media/borrowram-short-vi-2.mp4">Tiếng Việt</a></p>
 
 <p align="center"><img src="assets/steps.svg" width="100%" alt="1. A job fills the memory. 2. It is frozen, not killed. 3. The ram finishes it on another machine."></p>
 
@@ -58,7 +58,7 @@ Because the command runs again, do not use it for a job that must happen only on
 | Colab (default) | 12 GB | T4 with `--gpu` | Scripts, renders, transcription | `colab` command line tool |
 | Kaggle | 31 GB | Not used here | Data and machine learning jobs that need more memory | `kaggle` command line tool |
 | GitHub Actions | 8 GB private, 16 GB public | No | The repo's own builds and tests | `gh auth login` |
-| GitHub Codespaces (not tested yet) | 8 GB | No | A second choice when Colab says no | `gh auth refresh -h github.com -s codespace` |
+| GitHub Codespaces | 8 GB | No | A second choice when Colab says no | `gh auth refresh -h github.com -s codespace` |
 | Your own machine | What it has | What it has | Anything, with no free service in between | `ssh` |
 
 If a machine is not available, borrowram tries the next one in `then` and your own machines. For example, `"then": ["kaggle"]`.
@@ -186,7 +186,7 @@ borrowram demo
 ## Tested on real machines
 
 <details>
-<summary>Thirteen jobs, with the result and the time of each</summary>
+<summary>Fourteen jobs, with the result and the time of each</summary>
 
 | Job | Where | Result | Total time |
 |---|---|---|---|
@@ -202,9 +202,10 @@ borrowram demo
 | 14 GB job in a private repo | GitHub | Failed, with a clear message | 63 s |
 | Frozen on the laptop at 1 GB, grew to 8 GB there | Colab | Passed | 28 s |
 | Frozen on the laptop at 0.8 GB, grew to 2.5 GB there | Windows PC at home | Passed | 14 s |
+| The same frozen job | GitHub Codespaces | Passed | 25 s |
 | The same frozen job, when the first machine does not answer | Went on to the Windows PC | Passed | 15 s |
 
-Finishing a frozen job is tested on Colab, over SSH and on the Windows PC, not yet on Kaggle.
+Finishing a frozen job is tested on Colab, on GitHub Codespaces, over SSH and on the Windows PC, not yet on Kaggle.
 
 </details>
 
