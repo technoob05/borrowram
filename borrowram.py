@@ -1469,6 +1469,7 @@ def follow(job, config, line, again=False):
                 pass
             return finish(str(folder))
     print("Finish it on a free machine, from the files as they were when it started:\n  borrowram finish %s\n"
+          "Add --gpu before the folder if the job can use a GPU.\n"
           "Or close some apps and let it go on here:\n  borrowram thaw %s\n"
           "Or close it: borrowram drop %s\n"
           "Use one of these as the whole command and allow up to 10 minutes. Do not start the job again: it would fill the memory again." % (folder, folder, folder), file=sys.stderr)
@@ -1502,12 +1503,12 @@ def close_job(job, alive):
     shutil.rmtree(job["folder"], ignore_errors=True)
 
 
-def finish(folder, on="auto"):
+def finish(folder, on="auto", gpu=False):
     with only_one(folder):
         job, alive = frozen_job(folder)
         still = "The job is still frozen here. Let it go on with: borrowram thaw %s\nor close it with: borrowram drop %s" % (folder, folder)
         try:
-            code = run(job["command"], job["cwd"], on, frozen=job)
+            code = run(job["command"], job["cwd"], on, gpu=gpu, frozen=job)
         except BaseException:
             if alive:
                 say(still)
@@ -1793,6 +1794,7 @@ def main(argv=None):
     p.add_argument("command", nargs=argparse.REMAINDER)
     p = sub.add_parser("finish", help="finish a frozen job on a free machine")
     p.add_argument("--on", default="auto", metavar="MACHINE")
+    p.add_argument("--gpu", action="store_true", help="use a free T4 GPU")
     p.add_argument("folder")
     p = sub.add_parser("thaw", help="let a frozen job go on here")
     p.add_argument("folder")
@@ -1840,7 +1842,7 @@ def main(argv=None):
         if args.action != "guard":
             clean_left()
         if args.action == "finish":
-            return finish(args.folder, args.on)
+            return finish(args.folder, args.on, args.gpu)
         if args.action == "thaw":
             return thaw(args.folder)
         if args.action == "drop":
