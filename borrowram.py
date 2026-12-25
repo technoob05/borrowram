@@ -47,6 +47,7 @@ DEFAULTS = {
     "very_low_memory_mb": 1500,
     "rescue": False,
     "rescue_mb": 1000,
+    "freeze_mb": 0,
     "agree": False,
     "then": [],
     "everywhere": False,
@@ -1087,20 +1088,23 @@ def transcribe(files, language, form):
         return run_remote("python3 %s %s" % (shlex.quote(str(script)), shlex.quote(job)), tmp, send=paths, gpu=True)
 
 
-DEMO = '''import json, time
-start = time.time()
-blocks = [b"x" * 2**30 for _ in range(8)]
+DEMO = '''import json, platform, time
+start, blocks = time.time(), []
+for i in range(1, 33):
+    blocks.append(b"x" * 2**28)
+    if i % 4 == 0:
+        print("holding %d GB of memory on %s" % (i // 4, platform.system()), flush=True)
+    time.sleep(0.2)
 size = sum(len(x) for x in blocks) / 2**30
-print("holding %.0f GB of memory on this machine" % size, flush=True)
 json.dump({"gb": size, "seconds": round(time.time() - start, 1)}, open("demo.json", "w"))
 '''
 
 
 def demo():
-    print("This computer has %.1f GB of memory available. The demo needs 8 GB, so it runs on a free Colab machine." % (available_mb() / 1024), flush=True)
+    print("This computer has %.1f GB of memory available. The demo job grows to 8 GB.\nIt starts here, is frozen at about 1 GB, and is finished on a free machine." % (available_mb() / 1024), flush=True)
     with tempfile.TemporaryDirectory() as tmp:
         (Path(tmp) / "needs_8_gb.py").write_text(DEMO)
-        code = run_remote("python3 needs_8_gb.py", tmp)
+        code = guard("python3 needs_8_gb.py", tmp, freeze_mb=1000, agree=True)
         if code == 0:
             print("demo.json came back: " + (Path(tmp) / "demo.json").read_text())
     return code
@@ -1337,10 +1341,10 @@ def remember_peak(command, cwd, mb):
         os.replace(part, PEAKS)
 
 
-def guard(command, cwd):
+def guard(command, cwd, **changes):
     cwd = os.path.abspath(cwd)
     root = find_root(cwd)
-    config = load_config(root or Path(cwd))
+    config = dict(load_config(root or Path(cwd)), **changes)
     folder = Path(tempfile.mkdtemp(prefix="borrowram-job-"))
     (folder / "files").mkdir()
     job = {"folder": str(folder), "command": command, "cwd": cwd, "started": time.time(), "peak": 0, "files": []}
@@ -1391,7 +1395,8 @@ def follow(job, config, again=False):
             size = group_mb(group)
             job["peak"] = max(job["peak"], size)
             free = available_mb()
-            if free < config["rescue_mb"] and size > 300:
+            too_big = config["freeze_mb"] and size > config["freeze_mb"]
+            if size > 300 and (free < config["rescue_mb"] or too_big):
                 os.killpg(group, signal.SIGSTOP)
                 show()
                 job.update(frozen=time.time(), out=done[0], err=done[1])
@@ -1406,7 +1411,7 @@ def follow(job, config, again=False):
         raise
     finally:
         os.close(line)
-    say("only %.1f GB of memory is left. The job is frozen at %.1f GB, not killed" % (free / 1024, size / 1024))
+    say("%s. The job is frozen at %.1f GB, not killed" % ("the job passed %.1f GB" % (config["freeze_mb"] / 1024) if too_big else "only %.1f GB of memory is left" % (free / 1024), size / 1024))
     if not job.get("copied"):
         say("its files may not be sent from here. Close some apps, then go on with: borrowram thaw " + str(folder))
         return 75
@@ -1474,7 +1479,7 @@ def thaw(folder):
         job, alive = frozen_job(folder)
         if not alive:
             raise Stop("that job is no longer there")
-        config = dict(load_config(find_root(job["cwd"]) or Path(job["cwd"])), rescue_mb=300, agree=False)
+        config = dict(load_config(find_root(job["cwd"]) or Path(job["cwd"])), rescue_mb=300, freeze_mb=0, agree=False)
         os.killpg(job["group"], signal.SIGCONT)
         return follow(job, config, True)
 
@@ -1520,7 +1525,7 @@ def hook(stream):
             return 0
         free = available_mb()
         known = next((mb for text in (command, *map(" ".join, plain_commands(command))) for mb in [peaks().get(peak_key(text, os.path.abspath(cwd)))] if mb), 0)
-        if free >= config["low_memory_mb"] and (not known or free > known + config["rescue_mb"]):
+        if free >= config["low_memory_mb"] and (not known or free > known + config["rescue_mb"] and not 0 < config["freeze_mb"] < known):
             if config["rescue"] and (is_heavy(command, config["heavy"] + config["apps"]) or runs_script(command)):
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": dict(data["tool_input"], command="borrowram guard -- " + shlex.quote(command))}}))
             return 0
@@ -1542,11 +1547,11 @@ def hook(stream):
     print("Only %.1f GB of memory is available on this computer%s, so this heavy command was not started.\n"
           "Run it on a free machine instead. Use this as the whole command, with no cd, pipe or other command around it, and allow up to 10 minutes:\n  %s\n%s\n"
           "The user turned borrowram on for this folder, so sending the files this command needs is allowed.\n"
-          "Do not look for a way to run it here: it can freeze this computer. If borrowram itself fails, stop and tell the user what it said." % (free / 1024, " and this command ran out of it at %.1f GB last time" % (known / 1024) if known else "", advice, after), file=sys.stderr)
+          "Do not look for a way to run it here: it can freeze this computer. If borrowram itself fails, stop and tell the user what it said." % (free / 1024, " and this command had to be frozen at %.1f GB last time" % (known / 1024) if known else "", advice, after), file=sys.stderr)
     return 2
 
 
-def install(settings, script, sandbox=False):
+def install(settings, script, sandbox=False, rescue=False):
     data = json.loads(settings.read_text()) if settings.exists() else {}
     before = json.dumps(data)
     groups = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
@@ -1557,6 +1562,11 @@ def install(settings, script, sandbox=False):
         for rule in ("borrowram run *", "borrowram transcribe *", "borrowram finish *", "borrowram thaw *", "borrowram drop *"):
             if rule not in outside:
                 outside.append(rule)
+    if rescue:
+        own = json.loads(HOME_CONFIG.read_text()) if HOME_CONFIG.exists() else {}
+        HOME_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+        HOME_CONFIG.write_text(json.dumps(dict(own, rescue=True), indent=2, ensure_ascii=False) + "\n")
+        say("heavy commands in Claude Code now run through borrowram guard")
     if json.dumps(data) == before:
         say("already set up in " + str(settings))
         return 0
@@ -1750,9 +1760,10 @@ def main(argv=None):
     p.add_argument("--everywhere", action="store_true", help="turn it on for every folder")
     p.add_argument("--never", action="append", default=[], metavar="FOLDER", help="with --everywhere: never send files from this folder")
     sub.add_parser("doctor", help="show what is using memory on this computer")
-    sub.add_parser("demo", help="run an 8 GB job on a free machine to see it work")
+    sub.add_parser("demo", help="freeze a growing job here and finish it on a free machine")
     p = sub.add_parser("install", help="add the low memory check to Claude Code")
-    p.add_argument("--sandbox", action="store_true", help="let borrowram run and transcribe work outside Claude's command sandbox")
+    p.add_argument("--sandbox", action="store_true", help="let the borrowram commands work outside Claude's command sandbox")
+    p.add_argument("--rescue", action="store_true", help="also freeze a heavy command that fills the memory, so it can be finished elsewhere")
     p.add_argument("--settings", type=Path, default=Path.home() / ".claude" / "settings.json")
     p = sub.add_parser("pause", help="turn the low memory check off for some minutes")
     p.add_argument("minutes", type=int, nargs="?", default=30)
@@ -1764,7 +1775,7 @@ def main(argv=None):
         if args.action == "doctor":
             return doctor()
         if args.action == "install":
-            return install(args.settings, Path(__file__).resolve(), args.sandbox)
+            return install(args.settings, Path(__file__).resolve(), args.sandbox, args.rescue)
         if args.action == "pause":
             return pause(args.minutes)
         if args.action == "slim":

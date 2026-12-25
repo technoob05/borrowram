@@ -489,6 +489,17 @@ print('last line')
         os.killpg(job["group"], 9)
         shutil.rmtree(folder)
 
+    def test_a_job_is_frozen_at_its_own_limit(self):
+        code, out, err = self.rescue(settings={"rescue_mb": 0, "freeze_mb": 350})
+        self.assertEqual(code, 0, err)
+        self.assertIn("the job passed 0.3 GB", err)
+
+    def test_install_can_turn_rescue_on(self):
+        b.HOME_CONFIG.write_text(json.dumps({"never": ["/x"]}))
+        with contextlib.redirect_stderr(io.StringIO()):
+            b.install(self.base / "s.json", "x.py", True, True)
+        self.assertEqual(json.loads(b.HOME_CONFIG.read_text()), {"never": ["/x"], "rescue": True})
+
     def test_a_failed_run_there_changes_nothing_here(self):
         self.GROWS = self.GROWS.replace("print('last line')", "raise SystemExit(3)")
         code, out, err = self.rescue()
@@ -556,6 +567,8 @@ print('last line')
         self.assertEqual(code, 2)
         self.assertIn("11.7 GB last time", err)
         self.assertEqual(ask("python3 big.py", 40000)[0], 0)
+        b.HOME_CONFIG.write_text(json.dumps({"everywhere": True, "freeze_mb": 8000}))
+        self.assertEqual(ask("python3 big.py", 40000)[0], 2)
 
     def test_commands_are_read_like_a_shell(self):
         heavy = b.DEFAULTS["heavy"]
