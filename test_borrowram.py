@@ -181,9 +181,9 @@ class Repo(unittest.TestCase):
         self.assertEqual(self.ask_hook("pytest -q", 500), 2)
         self.assertIn("borrowram run -- 'pytest -q'", self.err)
         self.assertEqual(self.ask_hook("pytest -q", 9000), 0)
-        for heavy in ("cd x && python -m pytest", "lake env lean A.lean", "lean A.lean", "A=1 npm run build", "make", "uv run pytest tests", "BORROWRAM_LOCAL=1 make", "cat borrowram.txt; make", "echo borrowram; make", "borrowram doctor; make", "make --help; make", "borrowram run -- ls && make"):
+        for heavy in ("cd x && python -m pytest", "lake env lean A.lean", "lean A.lean", "A=1 npm run build", "make", "uv run pytest tests", "BORROWRAM_LOCAL=1 make", "cat borrowram.txt; make", "echo borrowram; make", "borrowram doctor; make", "make --help; make", "bash -c \"make\"", "zsh -lc 'cd x && pytest'", "borrowram run -- ls && make"):
             self.assertEqual(self.ask_hook(heavy, 500), 2, heavy)
-        for light in ("ls", "grep pytest a.txt", "cat Makefile", "echo make", "make --version", "pytest -h", "npm run build --help 2>&1 | head", "borrowram run -- make", "borrowram run -- 'cd x && make' 2>&1 | tail", "git log --grep lean"):
+        for light in ("ls", "grep pytest a.txt", "cat Makefile", "echo make", "make --version", "bash -c 'ls'", "borrowram run -- bash -c 'make'", "pytest -h", "npm run build --help 2>&1 | head", "borrowram run -- make", "borrowram run -- 'cd x && make' 2>&1 | tail", "git log --grep lean"):
             self.assertEqual(self.ask_hook(light, 500), 0, light)
 
     def test_hook_never_blocks_on_error(self):
@@ -304,13 +304,13 @@ class Remote(unittest.TestCase):
         gone = subprocess.Popen(["true"])
         gone.wait()
         b.LEFT.mkdir()
-        for pid, name in ((gone.pid, "dead"), (os.getpid(), "alive")):
-            (b.LEFT / name).write_text(json.dumps({"pid": pid, "commands": [["touch", str(self.base / (name + "-deleted"))]]}))
+        for pid, name in ((gone.pid, "dead"), (os.getpid(), "alive"), (gone.pid, "failed")):
+            (b.LEFT / name).write_text(json.dumps({"pid": pid, "commands": [["false"]] if name == "failed" else [["touch", str(self.base / (name + "-deleted"))]]}))
         with contextlib.redirect_stderr(io.StringIO()):
             b.clean_left()
         self.assertTrue((self.base / "dead-deleted").exists())
         self.assertFalse((self.base / "alive-deleted").exists())
-        self.assertEqual([p.name for p in b.LEFT.iterdir()], ["alive"])
+        self.assertEqual(sorted(p.name for p in b.LEFT.iterdir()), ["alive", "failed"])
 
     def test_doctor_counts_crashes_and_names_the_extension(self):
         log = b.VSCODE_LOGS / "x" / "window1" / "renderer.log"

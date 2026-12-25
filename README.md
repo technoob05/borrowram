@@ -39,7 +39,7 @@ borrowram init --everywhere --never ~/private-folder
 
 `install` adds one check to `~/.claude/settings.json` and keeps a copy of the old file. `--sandbox` lets only `borrowram run` and `borrowram transcribe` work outside Claude's command sandbox, which otherwise blocks the sign-in tools on a Mac. Files in a `--never` folder are never sent. To turn the check on for one repo only, run `borrowram init` there instead.
 
-Claude may still ask before it sends a file. That is on purpose: you decide what leaves your laptop. To agree in advance, add this to your own `CLAUDE.md`:
+Claude may still ask before it sends a file. That is on purpose: you decide what leaves your laptop. To agree in advance, say this in your prompt. You can also put it in your own `CLAUDE.md`, which we have not tested yet:
 
 > When borrowram stops a heavy command, run the `borrowram` command it suggests without asking me. I agree to send the files that command needs to my Colab, Kaggle or GitHub account.
 
@@ -69,16 +69,16 @@ borrowram demo
 
 ## When VS Code is the problem
 
-VS Code runs all extensions of a window in one process. If one extension fills it, they all crash, and any agent in that window stops. `borrowram doctor` counts these crashes for the last 7 days and names one known cause.
+VS Code runs all extensions of a window in one process. If one extension fills it, they all crash, and any agent in that window stops. `borrowram doctor` counts these crashes for the last 7 days and names one likely cause.
 
-That cause is Clusage 6.0.0, an extension that shows Claude usage. Each time a chat file changes, it reads every chat again, and it does not wait for the last read to end. We ran its reader on 7.1 GB of chats:
+That one is Clusage 6.0.0, an extension that shows Claude usage. Each time a chat file changes, it reads every chat again, and it does not wait for the last read to end. We ran its reader on 7.1 GB of chats:
 
 | One new read every 4 seconds | Reads finished | Most reads at once | Most memory |
 |---|---|---|---|
 | As it is, 7 minutes | 0 | 102 | over 2 GB, still growing |
 | Waiting for the last read, 2.5 minutes | 8 | 1 | under 0.4 GB |
 
-With few chats you may never notice. With many, disable the extension and reload the window. For any other cause, run **Help: Start Extension Bisect** in VS Code.
+We measured one extension process at 4.2 GB a few minutes before it crashed. That fits, but it does not prove that Clusage caused every crash. With few chats you may never notice. With many, disable the extension and reload the window. For any other cause, run **Help: Start Extension Bisect** in VS Code.
 
 ## What happens when memory is low
 
@@ -136,7 +136,7 @@ With few chats you may never notice. With many, disable the extension and reload
 ## Safety
 
 - It refuses to send files that look like secrets, such as `.env`, private keys and common tokens. This check is simple and can miss things. Use `--never` for private folders.
-- If a job is killed halfway, the next `borrowram` command deletes what it left on Kaggle or GitHub.
+- If a job is killed halfway, the next `borrowram` command releases the Colab machine and deletes what was left on Kaggle or GitHub.
 - It refuses public repos on GitHub unless you allow it, because unsaved work would be visible for a short time.
 - Files from the other machine are only written inside the job's own folders.
 - GitHub's terms allow Actions for the project in that repo, not as a general free computer. That is why other jobs go to Colab or Kaggle.

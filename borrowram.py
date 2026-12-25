@@ -334,9 +334,9 @@ def clean_left():
             except ProcessLookupError:
                 pass
             say("deleting what a stopped job left online")
-            for words in data["commands"]:
-                subprocess.run(words, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
-            note.unlink()
+            failed = [words for words in data["commands"] if subprocess.run(words, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120).returncode]
+            if not failed or time.time() - note.stat().st_mtime > 3 * 86400:
+                note.unlink()
 
 
 def apply_changes(root, ref, result):
@@ -770,7 +770,8 @@ def on_kaggle(job, pack, back, minutes, note, config):
         finally:
             if pushed:
                 kaggle("kernels", "delete", "-y", kernel)
-            kaggle("datasets", "delete", "-y", full)
+            if kaggle("datasets", "delete", "-y", full)[0]:
+                say("Kaggle did not confirm the delete. Check https://www.kaggle.com/datasets/" + full)
 
 
 def run_remote(command, cwd, on="colab", send=(), gpu=False):
@@ -914,7 +915,7 @@ def available_mb():
 
 def is_heavy(command, patterns):
     command = re.sub(r"(<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n).*?\n\s*\2(?=\n|$)", r"\1", command, flags=re.S)
-    launch = r"(?:^|[\n;&|(])\s*(?:\w+=\S*\s+)*(?:(?:time|nice|env|uv\s+run|poetry\s+run|npx|bunx|python3?\s+-m)\s+)*(?:\S*/)?(?:%s)(?=\s|$|[;&|)])(?![^\n;&|]*\s(?:--help|--version|-h)(?=\s|$))"
+    launch = r"(?:^|[\n;&|(]|\b(?:ba|z|da)?sh\s+-\w*c\s+['\"])\s*(?:\w+=\S*\s+)*(?:(?:time|nice|env|uv\s+run|poetry\s+run|npx|bunx|python3?\s+-m)\s+)*(?:\S*/)?(?:%s)(?=\s|$|[;&|)'\"])(?![^\n;&|]*\s(?:--help|--version|-h)(?=\s|$))"
     return any(re.search(launch % p, command) for p in patterns)
 
 
