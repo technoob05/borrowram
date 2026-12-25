@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 CONFIG = ".borrowram.json"
 HOME_CONFIG = Path.home() / ".config" / "borrowram.json"
 PAUSE = Path.home() / ".cache" / "borrowram" / "paused-until"
@@ -53,9 +53,9 @@ DEFAULTS = {
         r"make", r"ninja", r"cmake\s+--build", r"latexmk", r"mvn", r"(\./)?gradlew?", r"docker\s+build",
     ],
 }
-SECRET_NAMES = [".env", ".env.*", "*.pem", "*.key", "*.p12", "id_rsa*", "id_ed25519*", "credentials.json", "kaggle.json", ".netrc", ".npmrc", ".pypirc"]
+SECRET_NAMES = [".env", ".env.*", "*.pem", "*.key", "*.p12", "id_rsa*", "id_ed25519*", "credentials.json", "kaggle*.json", "access_token", ".netrc", ".npmrc", ".pypirc"]
 SECRET_OK = [".env.example", ".env.sample", ".env.template", "*.pub"]
-SECRET_TEXT = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\s|\\r|\\n){1,4}(?:Proc-Type|[A-Za-z0-9+/]{20})|\bgh[pousr]_[A-Za-z0-9]{36}|\bgithub_pat_[A-Za-z0-9_]{60,}|\bsk-ant-[A-Za-z0-9_-]{20,}|\bAKIA[0-9A-Z]{16}\b|\bhf_[A-Za-z0-9]{30,}")
+SECRET_TEXT = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\s|\\r|\\n){1,4}(?:Proc-Type|[A-Za-z0-9+/]{20})|\bgh[pousr]_[A-Za-z0-9]{36}|\bgithub_pat_[A-Za-z0-9_]{60,}|\bsk-ant-[A-Za-z0-9_-]{20,}|\bAKIA[0-9A-Z]{16}\b|\bhf_[A-Za-z0-9]{30,}|\bKGAT_[A-Za-z0-9]{20,}|\bAIza[0-9A-Za-z_-]{35}|\bsk-proj-[A-Za-z0-9_-]{20,}|\bxox[abprs]-[0-9A-Za-z-]{20,}")
 
 RUNNER = r'''
 import json, os, resource, subprocess, sys, tempfile, time

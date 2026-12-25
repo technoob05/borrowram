@@ -286,7 +286,10 @@ class Remote(unittest.TestCase):
         inside.write_bytes(b"a " * 2**20 + b"ghp_" + b"a" * 36)
         with self.assertRaisesRegex(b.Stop, "key or token"):
             b.refuse_secrets({str(inside): (1, 1)})
-        for text, bad in ((b"", False), (b"x -----BEGIN PRIVATE KEY----- %s", False), (b"-----BEGIN PRIVATE KEY-----\n" + b"M" * 64, True), (b'"-----BEGIN PRIVATE KEY-----\\n' + b"M" * 64, True)):
+        for name in ("access_token", "kaggle (1).json"):
+            with self.assertRaisesRegex(b.Stop, "secret"):
+                b.refuse_secrets({name: (1, 1)})
+        for text, bad in ((b"", False), (b"KGAT_" + b"a1" * 16, True), (b"AIza" + b"x" * 35, True), (b"sk-proj-" + b"x" * 40, True), (b"xoxb-" + b"1" * 30, True), (b"KGAT_ is a prefix", False), (b"x -----BEGIN PRIVATE KEY----- %s", False), (b"-----BEGIN PRIVATE KEY-----\n" + b"M" * 64, True), (b'"-----BEGIN PRIVATE KEY-----\\n' + b"M" * 64, True)):
             inside.write_bytes(text)
             self.assertEqual(b.has_secret(str(inside)), bad, text)
 
