@@ -16,8 +16,8 @@
 
 Coding agents start builds, tests and scripts without checking whether your laptop can hold them. `borrowram` watches the job. If memory runs out, the job stops where it is, another machine runs it from the files as they were at the start, and the output, the exit code and the changed files come back to your folder. With Claude Code, it also remembers the command and sends it away at once when it would not fit again.
 
-<p align="center"><a href="https://cdn.jsdelivr.net/gh/technoob05/borrowram@media/borrowram-film.mp4"><img src="assets/film.jpg" width="80%" alt="Watch the film: a ram freezes a job that is too heavy for a laptop and finishes it on another machine"></a><br>
-<b><a href="https://cdn.jsdelivr.net/gh/technoob05/borrowram@media/borrowram-film.mp4">Watch the 73 second film</a></b>, with sound. Vertical: <a href="https://cdn.jsdelivr.net/gh/technoob05/borrowram@media/borrowram-short.mp4">English</a>, <a href="https://cdn.jsdelivr.net/gh/technoob05/borrowram@media/borrowram-short-vi.mp4">Tiếng Việt</a></p>
+<p align="center"><a href="https://cdn.jsdelivr.net/gh/technoob05/borrowram@/borrowram-film-2.mp4"><img src="assets/film.jpg" width="80%" alt="Watch the film: a ram freezes a job that is too heavy for a laptop and finishes it on another machine"></a><br>
+<b><a href="https://cdn.jsdelivr.net/gh/technoob05/borrowram@/borrowram-film-2.mp4">Watch the 109 second film</a></b>, with sound. Vertical: <a href="https://cdn.jsdelivr.net/gh/technoob05/borrowram@/borrowram-short-2.mp4">English</a>, <a href="https://cdn.jsdelivr.net/gh/technoob05/borrowram@/borrowram-short-vi-2.mp4">Tiếng Việt</a></p>
 
 <p align="center"><img src="assets/steps.svg" width="100%" alt="1. A job fills the memory. 2. It is frozen, not killed. 3. The ram finishes it on another machine."></p>
 
@@ -77,6 +77,14 @@ A home PC or a lab server with Docker works too. Name it in `~/.config/borrowram
 ```
 
 `on` makes it the default. Leave it out and use `--on home-pc` when you want it. Each job runs in a fresh container that is deleted afterwards, so your files on that machine are not touched. borrowram refuses a machine that is not a container. Any command that opens `bash` in a throwaway Linux machine with Python works in the same way. Our tests run this through a real SSH connection on every change.
+
+A Windows PC works through WSL. Turn on its SSH server, install Podman in Ubuntu, then use:
+
+```json
+{
+  "machines": {"home-pc": "ssh me@home-pc wsl -d Ubuntu -- podman run --rm -i --memory=3g docker.io/library/python:3.13 bash"}
+}
+```
 
 <details>
 <summary>Other free services we looked at (25 December 2026, from their own pages)</summary>
@@ -178,7 +186,7 @@ borrowram demo
 ## Tested on real machines
 
 <details>
-<summary>Ten jobs, with the result and the time of each</summary>
+<summary>Thirteen jobs, with the result and the time of each</summary>
 
 | Job | Where | Result | Total time |
 |---|---|---|---|
@@ -192,6 +200,11 @@ borrowram demo
 | LaTeX essay, including the LaTeX install | Colab | Passed | 206 s |
 | 12 GB job in a public repo | GitHub | Passed | 50 s |
 | 14 GB job in a private repo | GitHub | Failed, with a clear message | 63 s |
+| Frozen on the laptop at 1 GB, grew to 8 GB there | Colab | Passed | 28 s |
+| Frozen on the laptop at 0.8 GB, grew to 2.5 GB there | Windows PC at home | Passed | 14 s |
+| The same frozen job, when the first machine does not answer | Went on to the Windows PC | Passed | 15 s |
+
+Finishing a frozen job is tested on Colab, over SSH and on the Windows PC, not yet on Kaggle.
 
 </details>
 
