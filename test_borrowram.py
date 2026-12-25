@@ -34,6 +34,12 @@ class Repo(unittest.TestCase):
         sh(self.work, "git", "commit", "-qm", "first")
         sh(self.work, "git", "push", "-q", "-u", "origin", "main")
         self.private = True
+        left = mock.patch.object(b, "LEFT", self.base / "left")
+        left.start()
+        self.addCleanup(left.stop)
+        nap = mock.patch.object(b, "PAUSE", self.base / "paused")
+        nap.start()
+        self.addCleanup(nap.stop)
         home = mock.patch.object(b, "HOME_CONFIG", self.base / "home.json")
         home.start()
         self.addCleanup(home.stop)
@@ -120,6 +126,19 @@ class Repo(unittest.TestCase):
             self.assertEqual(self.branches, ["main"])
             (self.work / name).unlink()
 
+    def test_secret_at_the_end_of_a_large_file(self):
+        self.write("large.bin", "a " * 2**20 + "ghp_" + "a" * 36)
+        with self.assertRaises(b.Stop):
+            self.go("true")
+        self.assertEqual(self.branches, ["main"])
+
+    def test_hardlink_outside_repo_is_not_written(self):
+        outside = self.base / "outside.txt"
+        os.link(self.work / "a.txt", outside)
+        self.go("echo two > a.txt")
+        self.assertEqual((self.work / "a.txt").read_text(), "two\n")
+        self.assertEqual(outside.read_text(), "one\n")
+
     def test_public_repo_needs_consent(self):
         self.private = False
         with self.assertRaises(b.Stop):
@@ -162,9 +181,9 @@ class Repo(unittest.TestCase):
         self.assertEqual(self.ask_hook("pytest -q", 500), 2)
         self.assertIn("borrowram run -- 'pytest -q'", self.err)
         self.assertEqual(self.ask_hook("pytest -q", 9000), 0)
-        for heavy in ("cd x && python -m pytest", "lake env lean A.lean", "lean A.lean", "A=1 npm run build", "make", "uv run pytest tests"):
+        for heavy in ("cd x && python -m pytest", "lake env lean A.lean", "lean A.lean", "A=1 npm run build", "make", "uv run pytest tests", "BORROWRAM_LOCAL=1 make", "cat borrowram.txt; make", "echo borrowram; make", "borrowram doctor; make", "borrowram run -- ls && make"):
             self.assertEqual(self.ask_hook(heavy, 500), 2, heavy)
-        for light in ("ls", "grep pytest a.txt", "cat Makefile", "echo make", "borrowram run -- make", "BORROWRAM_LOCAL=1 make", "git log --grep lean"):
+        for light in ("ls", "grep pytest a.txt", "cat Makefile", "echo make", "borrowram run -- make", "borrowram run -- 'cd x && make' 2>&1 | tail", "git log --grep lean"):
             self.assertEqual(self.ask_hook(light, 500), 0, light)
 
     def test_hook_never_blocks_on_error(self):
@@ -188,7 +207,7 @@ class Remote(unittest.TestCase):
         self.base = Path(self.tmp.name).resolve()
         self.job = self.base / "job"
         self.job.mkdir()
-        for name, value in (("HOME_CONFIG", self.base / "home.json"), ("CHATS", self.base / "chats")):
+        for name, value in (("HOME_CONFIG", self.base / "home.json"), ("CHATS", self.base / "chats"), ("PAUSE", self.base / "paused"), ("LEFT", self.base / "left"), ("EXTENSIONS", self.base / "ext"), ("VSCODE_LOGS", self.base / "logs")):
             patch = mock.patch.object(b, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -252,6 +271,61 @@ class Remote(unittest.TestCase):
             b.run_remote("python3 a.py", self.job, on="kaggle")
         self.assertEqual(calls.read_text().splitlines()[-1], "datasets delete")
 
+    def test_hardlink_and_large_secret(self):
+        inside, outside, pack = self.job / "a.txt", self.base / "outside.txt", self.base / "out.tar"
+        inside.write_text("mine")
+        os.link(inside, outside)
+        st = inside.stat()
+        with tarfile.open(pack, "w") as t:
+            info = tarfile.TarInfo("files" + str(inside))
+            info.size = 6
+            t.addfile(info, io.BytesIO(b"theirs"))
+        with tarfile.open(pack) as t:
+            b.bring_back(t, {str(inside): (st.st_size, st.st_mtime_ns)}, [[str(self.job), True]])
+        self.assertEqual((inside.read_text(), outside.read_text()), ("theirs", "mine"))
+        inside.write_bytes(b"a " * 2**20 + b"ghp_" + b"a" * 36)
+        with self.assertRaisesRegex(b.Stop, "key or token"):
+            b.refuse_secrets({str(inside): (1, 1)})
+        for text, bad in ((b"", False), (b"x -----BEGIN PRIVATE KEY----- %s", False), (b"-----BEGIN PRIVATE KEY-----\n" + b"M" * 64, True), (b'"-----BEGIN PRIVATE KEY-----\\n' + b"M" * 64, True)):
+            inside.write_bytes(text)
+            self.assertEqual(b.has_secret(str(inside)), bad, text)
+
+    def test_colab_machine_is_stopped_when_it_does_not_start(self):
+        calls = []
+        def fake(*args, timeout=0):
+            calls.append(args[0])
+            return 0, "allocated but not ready"
+        with mock.patch.object(b, "colab", fake), mock.patch.object(b.Path, "home", lambda: self.base), self.assertRaises(b.Stop):
+            with b.machine(False):
+                pass
+        self.assertEqual(calls, ["sessions", "new", "stop"])
+
+    def test_leftovers_of_a_killed_job_are_deleted_next_time(self):
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        b.LEFT.mkdir()
+        for pid, name in ((gone.pid, "dead"), (os.getpid(), "alive")):
+            (b.LEFT / name).write_text(json.dumps({"pid": pid, "commands": [["touch", str(self.base / (name + "-deleted"))]]}))
+        with contextlib.redirect_stderr(io.StringIO()):
+            b.clean_left()
+        self.assertTrue((self.base / "dead-deleted").exists())
+        self.assertFalse((self.base / "alive-deleted").exists())
+        self.assertEqual([p.name for p in b.LEFT.iterdir()], ["alive"])
+
+    def test_doctor_counts_crashes_and_names_the_extension(self):
+        log = b.VSCODE_LOGS / "x" / "window1" / "renderer.log"
+        log.parent.mkdir(parents=True)
+        now, old = (b.time.strftime("%Y-%m-%d %H:%M:%S", b.time.localtime(b.time.time() - d * 86400)) for d in (1, 30))
+        log.write_text("".join("%s.1 [error] Extension host (LocalProcess pid: %d) terminated unexpectedly. The\n" % x for x in ((now, 5), (now, 5), (now, 6), (old, 7))))
+        self.assertEqual(b.crashes(), 2)
+        self.assertIsNone(b.rereads_chats())
+        code = b.EXTENSIONS / "ajax1029.clusage-6.0.0" / "out" / "extension.js"
+        code.parent.mkdir(parents=True)
+        code.write_text("async function refreshUsage() { const r = await (0, parser_1.scanAllProjects)(); }")
+        self.assertEqual(b.rereads_chats(), "ajax1029.clusage-6.0.0")
+        code.write_text("async function refreshUsage() { if (usageInFlight) return; const r = await (0, parser_1.scanAllProjects)(); }")
+        self.assertIsNone(b.rereads_chats())
+
     def test_tools_are_set_up_when_needed(self):
         self.assertIn("elan", b.full_setup("cd x && lake build", "", ""))
         self.assertIn("latexmk", b.full_setup("latexmk -pdf a.tex", "", "pip install x"))
@@ -290,6 +364,13 @@ class Remote(unittest.TestCase):
         self.assertEqual(ask("python3 small.py", 2000)[0], 0)
         self.assertEqual(ask("python3 small.py", 1000)[0], 2)
         self.assertEqual(ask("ls", 100)[0], 0)
+        with contextlib.redirect_stderr(io.StringIO()):
+            b.pause(5)
+        self.assertEqual(ask("make", 500)[0], 0)
+        with contextlib.redirect_stderr(io.StringIO()):
+            b.pause(0)
+        self.assertEqual(ask("make", 500)[0], 2)
+        self.assertNotIn("LOCAL", ask("make", 500)[1])
         with contextlib.redirect_stderr(io.StringIO()):
             b.init_everywhere([str(self.job)])
         self.assertEqual(ask("python3 small.py", 1000)[0], 0)
