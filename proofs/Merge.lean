@@ -15,7 +15,7 @@ def place (fresh : Disk α → String → String) (sent : Disk α) (d : Disk α)
 def bringBack (fresh : Disk α → String → String) (sent d : Disk α) (results : List (String × α)) : Disk α :=
   results.foldl (place fresh sent) d
 
-theorem place_keeps_local_work (fresh : Disk α → String → String) (free : ∀ d p, d (fresh d p) = none)
+theorem place_keeps_local_work (fresh : Disk α → String → String) (free : ∀ (d : Disk α) (p : String), d (fresh d p) = none)
     (sent d : Disk α) (r : String × α) (q : String) (c : α)
     (here : d q = some c) (unsent : sent q ≠ some c) : (place fresh sent d r : Disk α) q = some c := by
   cases h : d r.1 with
@@ -33,7 +33,7 @@ theorem place_keeps_local_work (fresh : Disk α → String → String) (free : �
     · have ne : q ≠ fresh d r.1 := by intro e; rw [e, free] at here; cases here
       simp [place, h, s, write, ne, here]
 
-theorem local_work_is_never_lost (fresh : Disk α → String → String) (free : ∀ d p, d (fresh d p) = none)
+theorem local_work_is_never_lost (fresh : Disk α → String → String) (free : ∀ (d : Disk α) (p : String), d (fresh d p) = none)
     (sent : Disk α) (results : List (String × α)) (d : Disk α) (q : String) (c : α)
     (here : d q = some c) (unsent : sent q ≠ some c) : (bringBack fresh sent d results : Disk α) q = some c := by
   induction results generalizing d with

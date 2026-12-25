@@ -906,6 +906,8 @@ def on_own(job, pack, back, minutes, note, name, words):
             body = p.stdout.read(size)
             if size and len(body) == size:
                 Path(back).write_bytes(body)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                p.wait(20)
             return
     finally:
         clock.cancel()
