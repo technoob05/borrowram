@@ -1,12 +1,20 @@
-# borrowram
+<p align="center"><img src="assets/banner.svg" width="100%" alt="borrowram: a ram carries an 8 GB crate from a small laptop to a stable with 12 GB free"></p>
 
-[![tests](https://github.com/technoob05/borrowram/actions/workflows/tests.yml/badge.svg)](https://github.com/technoob05/borrowram/actions/workflows/tests.yml)
+<p align="center">
+  <a href="https://github.com/technoob05/borrowram/actions/workflows/tests.yml"><img src="https://github.com/technoob05/borrowram/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
+  <a href="https://github.com/technoob05/borrowram/releases"><img src="https://img.shields.io/github/v/release/technoob05/borrowram?color=e4472e" alt="release"></a>
+  <img src="https://img.shields.io/badge/python-3.9%2B-3b6ea8" alt="Python 3.9 or later">
+  <img src="https://img.shields.io/badge/dependencies-none-2f7d5b" alt="no dependencies">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-1b2430" alt="MIT licence"></a>
+</p>
 
-**Your laptop is out of memory. Free machines are not.**
+<p align="center">
+  <a href="#try-it-in-a-minute">Try it</a> · <a href="#let-claude-code-use-it">Use it with Claude Code</a> · <a href="#commands">Commands</a> · <a href="#limits">Limits</a> · <a href="#fair-use">Fair use</a>
+</p>
 
 Coding agents start builds, renders and transcriptions without checking whether your laptop can hold them. `borrowram` checks first. When memory is low, it stops the heavy command and tells the agent to run it on a free Colab, Kaggle or GitHub machine. The output, the exit code and the changed files come back to your folder.
 
-![borrowram demo: a laptop with 3.9 GB available runs an 8 GB job on a free Colab machine in 26 seconds](demo/demo.svg)
+<p align="center"><img src="assets/steps.svg" width="100%" alt="1. A heavy job starts. 2. The ram takes it away. 3. The results come home."></p>
 
 It is one Python file with no dependencies. You need no server and no card.
 
@@ -19,6 +27,8 @@ uv tool install google-colab-cli
 uv tool install git+https://github.com/technoob05/borrowram
 borrowram demo
 ```
+
+![borrowram demo: a laptop with 3.9 GB available runs an 8 GB job on a free Colab machine in 26 seconds](demo/demo.svg)
 
 The demo holds 8 GB of memory on a free machine and brings one small file back. It sends nothing of yours and changes no settings.
 
@@ -92,6 +102,9 @@ We measured one extension process at 4.2 GB a few minutes before it crashed. Tha
 
 ## Settings
 
+<details>
+<summary>Every setting and its default</summary>
+
 `~/.config/borrowram.json` is for every folder and `.borrowram.json` is for one repo. Every key is optional.
 
 | Key | Default | Meaning |
@@ -110,7 +123,12 @@ We measured one extension process at 4.2 GB a few minutes before it crashed. Tha
 | `allow_public` | `false` | GitHub only: allow use in a public repo |
 | `kaggle`, `kaggle_push` | the normal commands | Kaggle only: other commands to call |
 
+</details>
+
 ## Tested on real machines
+
+<details>
+<summary>Ten jobs, with the result and the time of each</summary>
 
 | Job | Where | Result | Total time |
 |---|---|---|---|
@@ -124,6 +142,8 @@ We measured one extension process at 4.2 GB a few minutes before it crashed. Tha
 | LaTeX essay, including the LaTeX install | Colab | Passed | 206 s |
 | 12 GB job in a public repo | GitHub | Passed | 50 s |
 | 14 GB job in a private repo | GitHub | Failed, with a clear message | 63 s |
+
+</details>
 
 ## Limits
 
