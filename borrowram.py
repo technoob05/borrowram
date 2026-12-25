@@ -1026,7 +1026,9 @@ def run_remote(command, cwd, on="colab", send=(), gpu=False, frozen=None):
         with tarfile.open(back) as t:
             result = json.load(t.extractfile("result.json"))
             wrote = (lambda path: frozen["started"] - 1 <= os.stat(path).st_mtime <= frozen["frozen"]) if frozen else (lambda path: False)
-            done, aside = bring_back(t, files, watch, wrote)
+            if frozen and result["too_big"]:
+                raise Stop("changed files total %s MB, over max_return_mb, so nothing here was changed" % result["return_mb"])
+            done, aside = ([], []) if frozen and result["exit"] else bring_back(t, files, watch, wrote)
     if result["stage"] == "setup":
         say("the setup step failed, so the command did not run")
     if result["exit"] == 137:
@@ -1357,7 +1359,7 @@ def guard(command, cwd):
     return follow(job, config)
 
 
-def follow(job, config):
+def follow(job, config, again=False):
     folder, group = Path(job["folder"]), job["group"]
     line = leash(group)
     done = [job.get("out", 0), job.get("err", 0)]
@@ -1408,7 +1410,7 @@ def follow(job, config):
     if not job.get("copied"):
         say("its files may not be sent from here. Close some apps, then go on with: borrowram thaw " + str(folder))
         return 75
-    if config["agree"] or sys.stdin and sys.stdin.isatty():
+    if not again and (config["agree"] or sys.stdin and sys.stdin.isatty()):
         with contextlib.suppress(OSError):
             LEFT.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryFile(dir=LEFT.parent):
@@ -1416,7 +1418,8 @@ def follow(job, config):
             return finish(str(folder))
     print("Finish it on a free machine, from the files as they were when it started:\n  borrowram finish %s\n"
           "Or close some apps and let it go on here:\n  borrowram thaw %s\n"
-          "Use one of these as the whole command and allow up to 10 minutes. Do not start the job again: it would fill the memory again." % (folder, folder), file=sys.stderr)
+          "Or close it: borrowram drop %s\n"
+          "Use one of these as the whole command and allow up to 10 minutes. Do not start the job again: it would fill the memory again." % (folder, folder, folder), file=sys.stderr)
     return 75
 
 
@@ -1430,30 +1433,66 @@ def frozen_job(folder):
         return job, not gone
 
 
-def finish(folder, on="auto"):
-    job, alive = frozen_job(folder)
-    try:
-        code = run(job["command"], job["cwd"], on, frozen=job)
-    except BaseException:
-        if alive:
-            say("the job is still frozen here. Try again, or let it go on with: borrowram thaw " + str(folder))
-        raise
+@contextlib.contextmanager
+def only_one(folder):
+    if not Path(folder).is_dir():
+        raise Stop("no frozen job in %s" % folder)
+    with try_lock(Path(folder) / "busy") as mine:
+        if not mine:
+            raise Stop("another borrowram command is working on this job")
+        yield
+
+
+def close_job(job, alive):
     if alive:
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(ProcessLookupError):
             os.killpg(job["group"], signal.SIGKILL)
-    remember_peak(job["command"], job["cwd"], job["peak"])
-    shutil.rmtree(folder, ignore_errors=True)
-    say("finished there, so the frozen copy here was closed")
-    return code
+    shutil.rmtree(job["folder"], ignore_errors=True)
+
+
+def finish(folder, on="auto"):
+    with only_one(folder):
+        job, alive = frozen_job(folder)
+        still = "The job is still frozen here. Let it go on with: borrowram thaw %s\nor close it with: borrowram drop %s" % (folder, folder)
+        try:
+            code = run(job["command"], job["cwd"], on, frozen=job)
+        except BaseException:
+            if alive:
+                say(still)
+            raise
+        if code and alive:
+            say("the run there ended with exit %d, so no file here was changed. %s" % (code, still))
+            return code
+        remember_peak(job["command"], job["cwd"], job["peak"])
+        close_job(job, alive)
+        say("finished there, so the frozen copy here was closed")
+        return code
 
 
 def thaw(folder):
-    job, alive = frozen_job(folder)
-    if not alive:
-        raise Stop("that job is no longer there")
-    config = dict(load_config(find_root(job["cwd"]) or Path(job["cwd"])), rescue_mb=300)
-    os.killpg(job["group"], signal.SIGCONT)
-    return follow(job, config)
+    with only_one(folder):
+        job, alive = frozen_job(folder)
+        if not alive:
+            raise Stop("that job is no longer there")
+        config = dict(load_config(find_root(job["cwd"]) or Path(job["cwd"])), rescue_mb=300, agree=False)
+        os.killpg(job["group"], signal.SIGCONT)
+        return follow(job, config, True)
+
+
+def drop(folder):
+    with only_one(folder):
+        close_job(*frozen_job(folder))
+    say("closed the frozen job")
+    return 0
+
+
+def frozen_jobs():
+    for base in {Path(tempfile.gettempdir()), Path("/tmp/claude-%d" % os.getuid())}:
+        for path in base.glob("borrowram-job-*/job.json"):
+            with contextlib.suppress(Stop, OSError):
+                job, alive = frozen_job(path.parent)
+                if alive:
+                    yield job
 
 
 def paused():
@@ -1515,7 +1554,7 @@ def install(settings, script, sandbox=False):
         groups.append({"matcher": "Bash", "hooks": [{"type": "command", "command": "%s %s hook" % (shlex.quote(sys.executable), shlex.quote(str(script))), "timeout": 10}]})
     if sandbox:
         outside = data.setdefault("sandbox", {}).setdefault("excludedCommands", [])
-        for rule in ("borrowram run *", "borrowram transcribe *", "borrowram finish *", "borrowram thaw *"):
+        for rule in ("borrowram run *", "borrowram transcribe *", "borrowram finish *", "borrowram thaw *", "borrowram drop *"):
             if rule not in outside:
                 outside.append(rule)
     if json.dumps(data) == before:
@@ -1647,6 +1686,8 @@ def doctor():
         print("%-24s %8.1f %6d   %.1f GB (pid %d)" % (name, mb / 1024, count, top / 1024, pid))
     if totals.get("VS Code extension host", [0, 0, 0])[2] > 2048:
         print("\nOne VS Code window's extensions hold over 2 GB. Developer: Reload Window frees it, and stops agents running inside that window.")
+    for job in frozen_jobs():
+        print("\nFrozen since %s at %.1f GB: %s\nTo end it: borrowram finish, thaw or drop %s" % (time.strftime("%H:%M", time.localtime(job["frozen"])), job["peak"] / 1024, job["command"][:200], job["folder"]))
     count, name = crashes(), rereads_chats()
     if count:
         print("\nVS Code's extensions crashed %d time(s) in the last 7 days." % count)
@@ -1697,6 +1738,8 @@ def main(argv=None):
     p.add_argument("folder")
     p = sub.add_parser("thaw", help="let a frozen job go on here")
     p.add_argument("folder")
+    p = sub.add_parser("drop", help="close a frozen job")
+    p.add_argument("folder")
     p = sub.add_parser("transcribe", help="turn audio or video into text on a free GPU")
     p.add_argument("files", nargs="+")
     p.add_argument("--language", help="for example en or vi. Found by itself if left out")
@@ -1741,6 +1784,8 @@ def main(argv=None):
             return finish(args.folder, args.on)
         if args.action == "thaw":
             return thaw(args.folder)
+        if args.action == "drop":
+            return drop(args.folder)
         if args.action == "demo":
             return demo()
         if args.action == "transcribe":

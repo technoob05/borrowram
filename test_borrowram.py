@@ -489,6 +489,20 @@ print('last line')
         os.killpg(job["group"], 9)
         shutil.rmtree(folder)
 
+    def test_a_failed_run_there_changes_nothing_here(self):
+        self.GROWS = self.GROWS.replace("print('last line')", "raise SystemExit(3)")
+        code, out, err = self.rescue()
+        self.assertEqual(code, 3, err)
+        self.assertEqual((self.job / "out.txt").read_text(), "half")
+        self.assertEqual(sorted(p.name for p in self.job.iterdir() if "unfinished" in p.name), [])
+        folder = err.split("borrowram drop ")[-1].split()[0]
+        self.assertIn(folder, [x["folder"] for x in b.frozen_jobs()])
+        with b.only_one(folder), self.assertRaisesRegex(b.Stop, "another borrowram"):
+            b.thaw(folder)
+        with contextlib.redirect_stderr(io.StringIO()):
+            b.drop(folder)
+        self.assertEqual((self.jobs(), Path(folder).exists()), ([], False))
+
     def test_an_agent_is_asked_and_can_thaw(self):
         code, out, err = self.rescue(agree=False)
         self.assertEqual(code, 75)
@@ -652,7 +666,7 @@ print('last line')
         with contextlib.redirect_stderr(io.StringIO()):
             b.install(s, Path("/x/borrowram.py"), True)
             b.install(s, Path("/x/borrowram.py"), True)
-        self.assertEqual(json.loads(s.read_text())["sandbox"], {"enabled": True, "excludedCommands": ["borrowram run *", "borrowram transcribe *", "borrowram finish *", "borrowram thaw *"]})
+        self.assertEqual(json.loads(s.read_text())["sandbox"], {"enabled": True, "excludedCommands": ["borrowram run *", "borrowram transcribe *", "borrowram finish *", "borrowram thaw *", "borrowram drop *"]})
 
 
 if __name__ == "__main__":
