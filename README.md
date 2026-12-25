@@ -57,7 +57,7 @@ Because the command runs again, do not use it for a job that must happen only on
 |---|---|---|---|---|
 | Colab (default) | 12 GB | T4 with `--gpu` | Scripts, renders, transcription | `colab` command line tool |
 | Kaggle | 31 GB | Not used here | Data and machine learning jobs that need more memory | `kaggle` command line tool |
-| GitHub Actions | 8 GB private, 16 GB public | No | The repo's own builds and tests | `gh auth login` |
+| GitHub Actions | 8 GB private, 16 GB public | No | The repo's own builds and tests. [GitHub's terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features) allow nothing else, so a frozen job goes to Codespaces | `gh auth login` |
 | GitHub Codespaces | 8 GB | No | A second choice when Colab says no | `gh auth refresh -h github.com -s codespace` |
 | Your own machine | What it has | What it has | Anything, with no free service in between | `ssh` |
 
@@ -124,6 +124,7 @@ For Kaggle, install and sign in to the `kaggle` tool. For GitHub, run `gh auth l
 borrowram guard -- python3 maybe_heavy.py
 borrowram run -- python3 heavy.py
 borrowram run --gpu -- python3 train.py
+borrowram finish --gpu FROZEN_JOB
 borrowram transcribe talk.mp4 --format srt
 borrowram slim CHAT_ID
 borrowram doctor
@@ -186,7 +187,7 @@ borrowram demo
 ## Tested on real machines
 
 <details>
-<summary>Fourteen jobs, with the result and the time of each</summary>
+<summary>Seventeen jobs, with the result and the time of each</summary>
 
 | Job | Where | Result | Total time |
 |---|---|---|---|
@@ -203,9 +204,12 @@ borrowram demo
 | Frozen on the laptop at 1 GB, grew to 8 GB there | Colab | Passed | 28 s |
 | Frozen on the laptop at 0.8 GB, grew to 2.5 GB there | Windows PC at home | Passed | 14 s |
 | The same frozen job | GitHub Codespaces | Passed | 25 s |
-| The same frozen job, when the first machine does not answer | Went on to the Windows PC | Passed | 15 s |
+| Frozen on the laptop at 0.8 GB, finished with `--gpu` | Colab T4 | Passed | 22 s |
+| Five 6000 x 6000 matrix products | Colab CPU | Passed, 37.25 s of calculation | 63 s |
+| The same calculation | Colab T4 | Passed, 0.48 s of calculation | 19 s |
+| The 0.8 GB frozen job, when the first machine does not answer | Went on to the Windows PC | Passed | 15 s |
 
-Finishing a frozen job is tested on Colab, on GitHub Codespaces, over SSH and on the Windows PC, not yet on Kaggle.
+Finishing a frozen job is tested on Colab, on GitHub Codespaces, over SSH and on the Windows PC, but not yet on Kaggle itself. There, [a test](proofs/kaggle_stand_in.py) runs every step with a stand-in for the Kaggle service on each change.
 
 </details>
 
