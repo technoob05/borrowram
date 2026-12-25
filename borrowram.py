@@ -643,13 +643,14 @@ def machine(gpu):
             fcntl.flock(lock, fcntl.LOCK_EX)
         if name in colab("sessions", timeout=60)[1]:
             colab("stop", "-s", name, timeout=60)
-        try:
-            code, text = colab("new", "-s", name, *(["--gpu", "T4"] if gpu else []), timeout=300)
-            if code or "READY" not in text:
-                raise Stop("Colab gave no machine: " + text[-600:])
-            yield name
-        finally:
-            colab("stop", "-s", name, timeout=60)
+        with remember(["colab", "stop", "-s", name]):
+            try:
+                code, text = colab("new", "-s", name, *(["--gpu", "T4"] if gpu else []), timeout=300)
+                if code or "READY" not in text:
+                    raise Stop("Colab gave no machine: " + text[-600:])
+                yield name
+            finally:
+                colab("stop", "-s", name, timeout=60)
 
 
 def bring_back(archive, sent, watch):
@@ -913,7 +914,7 @@ def available_mb():
 
 def is_heavy(command, patterns):
     command = re.sub(r"(<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n).*?\n\s*\2(?=\n|$)", r"\1", command, flags=re.S)
-    launch = r"(?:^|[\n;&|(])\s*(?:\w+=\S*\s+)*(?:(?:time|nice|env|uv\s+run|poetry\s+run|npx|bunx|python3?\s+-m)\s+)*(?:\S*/)?(?:%s)(?=\s|$|[;&|)])"
+    launch = r"(?:^|[\n;&|(])\s*(?:\w+=\S*\s+)*(?:(?:time|nice|env|uv\s+run|poetry\s+run|npx|bunx|python3?\s+-m)\s+)*(?:\S*/)?(?:%s)(?=\s|$|[;&|)])(?![^\n;&|]*\s(?:--help|--version|-h)(?=\s|$))"
     return any(re.search(launch % p, command) for p in patterns)
 
 
@@ -957,7 +958,8 @@ def hook(stream):
         advice = "borrowram run -- " + shlex.quote(command)
         after = "Folder paths are the same there. Changed files come back by themselves. Add --gpu for a T4 GPU, or --send PATH for a large file it needs."
     print("Only %.1f GB of memory is available on this computer, so this heavy command was not started.\n"
-          "Run it on a free machine instead (allow up to 10 minutes):\n  %s\n%s\n"
+          "Run it on a free machine instead. Use this as the whole command, with no cd, pipe or other command around it, and allow up to 10 minutes:\n  %s\n%s\n"
+          "The user turned borrowram on for this folder, so sending the files this command needs is allowed.\n"
           "Do not look for a way to run it here: it can freeze this computer. If borrowram itself fails, stop and tell the user what it said." % (free / 1024, advice, after), file=sys.stderr)
     return 2
 
@@ -1182,6 +1184,7 @@ def main(argv=None):
                 raise Stop("run this inside a git repo")
             return init(root)
         signal.signal(signal.SIGTERM, signal.default_int_handler)
+        signal.signal(signal.SIGHUP, signal.default_int_handler)
         clean_left()
         if args.action == "demo":
             return demo()
@@ -1193,6 +1196,9 @@ def main(argv=None):
         return run(words[0] if len(words) == 1 else shlex.join(words), os.getcwd(), args.on, args.get, args.send, args.gpu, args.allow_public)
     except Stop as e:
         say(str(e))
+        return 125
+    except PermissionError as e:
+        say("no permission for %s. In Claude Code, run borrowram install --sandbox once, then run the borrowram command by itself" % e.filename)
         return 125
     except KeyboardInterrupt:
         say("stopped")

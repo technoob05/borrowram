@@ -181,9 +181,9 @@ class Repo(unittest.TestCase):
         self.assertEqual(self.ask_hook("pytest -q", 500), 2)
         self.assertIn("borrowram run -- 'pytest -q'", self.err)
         self.assertEqual(self.ask_hook("pytest -q", 9000), 0)
-        for heavy in ("cd x && python -m pytest", "lake env lean A.lean", "lean A.lean", "A=1 npm run build", "make", "uv run pytest tests", "BORROWRAM_LOCAL=1 make", "cat borrowram.txt; make", "echo borrowram; make", "borrowram doctor; make", "borrowram run -- ls && make"):
+        for heavy in ("cd x && python -m pytest", "lake env lean A.lean", "lean A.lean", "A=1 npm run build", "make", "uv run pytest tests", "BORROWRAM_LOCAL=1 make", "cat borrowram.txt; make", "echo borrowram; make", "borrowram doctor; make", "make --help; make", "borrowram run -- ls && make"):
             self.assertEqual(self.ask_hook(heavy, 500), 2, heavy)
-        for light in ("ls", "grep pytest a.txt", "cat Makefile", "echo make", "borrowram run -- make", "borrowram run -- 'cd x && make' 2>&1 | tail", "git log --grep lean"):
+        for light in ("ls", "grep pytest a.txt", "cat Makefile", "echo make", "make --version", "pytest -h", "npm run build --help 2>&1 | head", "borrowram run -- make", "borrowram run -- 'cd x && make' 2>&1 | tail", "git log --grep lean"):
             self.assertEqual(self.ask_hook(light, 500), 0, light)
 
     def test_hook_never_blocks_on_error(self):
