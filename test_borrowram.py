@@ -228,6 +228,10 @@ class Remote(unittest.TestCase):
         (self.base / "other.bin").write_bytes(b"o")
         self.assertEqual(self.pick("python3 a.py")[0], {"job/a.py", "job/helper.py", "clip.mp4", "more.bin"})
 
+    def test_system_folders_are_not_data(self):
+        (self.job / "a.py").write_text("import os; os.path.exists('/Applications'); open('/etc/hosts')")
+        self.assertEqual(self.pick("python3 a.py"), ({"job/a.py"}, []))
+
     def test_large_file_is_reported_not_sent(self):
         (self.job / "a.py").write_text("1")
         (self.job / "big.npy").write_bytes(b"0" * 3 * 2**20)
@@ -529,7 +533,7 @@ print('last line')
             return code, out.getvalue(), err.getvalue()
         b.HOME_CONFIG.write_text(json.dumps({"everywhere": True}))
         self.assertEqual(ask("make", 9000), (0, "", ""))
-        b.HOME_CONFIG.write_text(json.dumps({"everywhere": True, "rescue": True}))
+        b.HOME_CONFIG.write_text(json.dumps({"everywhere": True, "rescue": True, "rescue_mb": 9500}))
         self.assertEqual(json.loads(ask("make a && ls", 9000)[1])["hookSpecificOutput"]["updatedInput"], {"command": "borrowram guard -- 'make a && ls'", "timeout": 9})
         self.assertEqual(ask("ls", 9000)[1], "")
         self.assertEqual(ask("borrowram guard -- make", 9000)[1], "")
@@ -537,7 +541,7 @@ print('last line')
         code, out, err = ask("python3 big.py", 9000)
         self.assertEqual(code, 2)
         self.assertIn("11.7 GB last time", err)
-        self.assertEqual(ask("python3 big.py", 20000)[0], 0)
+        self.assertEqual(ask("python3 big.py", 40000)[0], 0)
 
     def test_commands_are_read_like_a_shell(self):
         heavy = b.DEFAULTS["heavy"]
@@ -648,7 +652,7 @@ print('last line')
         with contextlib.redirect_stderr(io.StringIO()):
             b.install(s, Path("/x/borrowram.py"), True)
             b.install(s, Path("/x/borrowram.py"), True)
-        self.assertEqual(json.loads(s.read_text())["sandbox"], {"enabled": True, "excludedCommands": ["borrowram run *", "borrowram transcribe *", "borrowram finish *"]})
+        self.assertEqual(json.loads(s.read_text())["sandbox"], {"enabled": True, "excludedCommands": ["borrowram run *", "borrowram transcribe *", "borrowram finish *", "borrowram thaw *"]})
 
 
 if __name__ == "__main__":

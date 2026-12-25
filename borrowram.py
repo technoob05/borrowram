@@ -558,7 +558,7 @@ with tarfile.open(job["output"], "w:gz", compresslevel=1) as t:
 '''
 
 SKIP_DIRS = {".git", ".lake", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".ipynb_checkpoints", ".cache"}
-SYSTEM = ("/bin/", "/sbin/", "/usr/", "/opt/homebrew/", "/System/", "/Library/", "/dev/", "/etc/", "/proc/", "/sys/")
+SYSTEM = ("/bin/", "/sbin/", "/usr/", "/opt/homebrew/", "/System/", "/Library/", "/dev/", "/etc/", "/proc/", "/sys/", "/Applications/")
 MACHO = {b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\x7fELF"}
 SMALL = 2 * 2**20
 
@@ -621,7 +621,7 @@ def pick_files(command, cwd, root, extra, limit_mb, mark=stamp):
 
     named = named_paths(command, cwd)
     for p in named | {os.path.abspath(os.path.join(cwd, x)) for x in extra}:
-        if p.startswith(SYSTEM):
+        if (p + "/").startswith(SYSTEM) and not p.lower().endswith("/blender"):
             continue
         if os.path.isdir(p) and p != base and p != str(Path.home()) and not base.startswith(p.rstrip("/") + "/"):
             for f in folder_files(p):
@@ -644,7 +644,7 @@ def pick_files(command, cwd, root, extra, limit_mb, mark=stamp):
                 continue
             for start in {cwd, os.path.dirname(script)}:
                 path = os.path.normpath(os.path.join(start, os.path.expanduser(word)))
-                if path in want or path.startswith(SYSTEM) or base.startswith(path.rstrip("/") + "/") or path in (base, str(Path.home())):
+                if path in want or (path + "/").startswith(SYSTEM) or base.startswith(path.rstrip("/") + "/") or path in (base, str(Path.home())):
                     continue
                 inside = list(folder_files(path)) if os.path.isdir(path) else [path] if os.path.isfile(path) else []
                 if sum(os.path.getsize(f) for f in inside if os.path.exists(f)) > limit_mb * 2**20:
@@ -1481,7 +1481,7 @@ def hook(stream):
             return 0
         free = available_mb()
         known = next((mb for text in (command, *map(" ".join, plain_commands(command))) for mb in [peaks().get(peak_key(text, os.path.abspath(cwd)))] if mb), 0)
-        if free >= config["low_memory_mb"] and free > known + config["rescue_mb"]:
+        if free >= config["low_memory_mb"] and (not known or free > known + config["rescue_mb"]):
             if config["rescue"] and (is_heavy(command, config["heavy"] + config["apps"]) or runs_script(command)):
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": dict(data["tool_input"], command="borrowram guard -- " + shlex.quote(command))}}))
             return 0
@@ -1515,7 +1515,7 @@ def install(settings, script, sandbox=False):
         groups.append({"matcher": "Bash", "hooks": [{"type": "command", "command": "%s %s hook" % (shlex.quote(sys.executable), shlex.quote(str(script))), "timeout": 10}]})
     if sandbox:
         outside = data.setdefault("sandbox", {}).setdefault("excludedCommands", [])
-        for rule in ("borrowram run *", "borrowram transcribe *", "borrowram finish *"):
+        for rule in ("borrowram run *", "borrowram transcribe *", "borrowram finish *", "borrowram thaw *"):
             if rule not in outside:
                 outside.append(rule)
     if json.dumps(data) == before:
@@ -1756,7 +1756,7 @@ def main(argv=None):
         say(str(e))
         return 125
     except PermissionError as e:
-        say("no permission for %s. In Claude Code, run borrowram install --sandbox once, then run the borrowram command by itself" % e.filename)
+        say("no permission for %s. In Claude Code, run borrowram install --sandbox once, then run the borrowram command by itself" % (e.filename or "this job"))
         return 125
     except KeyboardInterrupt:
         say("stopped")
