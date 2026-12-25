@@ -4,15 +4,21 @@
 
 Coding agents start builds, renders and transcriptions without checking whether your laptop can hold them. `borrowram` checks first. When memory is low, it stops the heavy command and tells the agent to run it on a free Colab, Kaggle or GitHub machine. The output, the exit code and the changed files come back to your folder.
 
+![borrowram demo: a laptop with 3.9 GB available runs an 8 GB job on a free Colab machine in 26 seconds](demo/demo.svg)
+
 It is one Python file with no dependencies. You need no server and no card.
 
-```console
-$ borrowram run --on kaggle -- python3 frames.py
-borrowram: sending 3 file(s), 1.1 MB to a Kaggle machine (31 GB memory, account me)
-borrowram: complete (54s)
-(2400, 720, 1280, 3) 6.2 GB of frames
-borrowram: exit 0, 22.8s on the machine, 73s in total, largest process 12717 MB, 1 file(s) back
+## Try it in a minute
+
+You need [uv](https://docs.astral.sh/uv/) and a Google account. The first run asks you to sign in to Colab.
+
+```sh
+uv tool install google-colab-cli
+uv tool install git+https://github.com/technoob05/borrowram
+borrowram demo
 ```
+
+The demo holds 8 GB of memory on a free machine and brings one small file back. It sends nothing of yours and changes no settings.
 
 ## Which machine
 
@@ -24,17 +30,7 @@ borrowram: exit 0, 22.8s on the machine, 73s in total, largest process 12717 MB,
 
 Choose with `--on colab`, `--on kaggle` or `--on github`. Without `--on`, builds and tests in a repo with a `.borrowram.json` file go to GitHub and everything else goes to Colab.
 
-## Install
-
-You need Python 3.9 or later, git, and at least one of the three tools in the table above.
-
-```sh
-git clone https://github.com/technoob05/borrowram
-ln -s "$PWD/borrowram/borrowram.py" ~/.local/bin/borrowram
-uv tool install google-colab-cli
-```
-
-To let Claude Code use it whenever memory is low:
+## Let Claude Code use it
 
 ```sh
 borrowram install --sandbox
@@ -42,6 +38,12 @@ borrowram init --everywhere --never ~/private-folder
 ```
 
 `install` adds one check to `~/.claude/settings.json` and keeps a copy of the old file. `--sandbox` lets only `borrowram run` and `borrowram transcribe` work outside Claude's command sandbox, which otherwise blocks the sign-in tools on a Mac. Files in a `--never` folder are never sent. To turn the check on for one repo only, run `borrowram init` there instead.
+
+Claude may still ask before it sends a file. That is on purpose: you decide what leaves your laptop. To agree in advance, add this to your own `CLAUDE.md`:
+
+> When borrowram stops a heavy command, run the `borrowram` command it suggests without asking me. I agree to send the files that command needs to my Colab, Kaggle or GitHub account.
+
+For Kaggle, install and sign in to the `kaggle` tool. For GitHub, run `gh auth login`.
 
 ## Commands
 
@@ -51,21 +53,32 @@ borrowram run --gpu -- python3 train.py
 borrowram transcribe talk.mp4 --format srt
 borrowram slim CHAT_ID
 borrowram doctor
+borrowram pause 30
+borrowram demo
 ```
 
 **run** keeps the same folder paths on the other machine. It sends your folder, the files your command names, and the files your scripts name or import. Lean, LaTeX and Blender are installed there when the command needs them.
 
 **transcribe** runs Whisper large v3 turbo on a free GPU, so no model is loaded on your laptop. It writes the text next to each file.
 
-**slim** makes a small copy of a long Claude Code chat. See the next section.
+**doctor** groups memory use by app and looks for the cause of VS Code extension crashes. See the next section.
 
-**doctor** groups memory use by app and lists long chats that are open.
+**pause** turns the check off for some minutes. `borrowram pause 0` turns it on again.
+
+**slim** copies a long Claude Code chat from its last `/compact` on. Our 110 MB chat became 2.2 MB, and Claude loaded the same 62.8k message tokens. It did not lower VS Code's memory in our test. The old chat is not changed, and the copy does not show earlier messages.
 
 ## When VS Code is the problem
 
-Claude Code in VS Code loads the whole chat file into memory for each open tab. `/compact` does not make that file smaller ([issue 97230](https://github.com/anthropics/claude-code/issues/97230)). We measured about 1.2 to 1.3 MB of memory for each MB of chat, for each load.
+VS Code runs all extensions of a window in one process. If one extension fills it, they all crash, and any agent in that window stops. `borrowram doctor` counts these crashes for the last 7 days and names one known cause.
 
-`slim` copies the part after the last `/compact`, plus the messages Claude kept. In our test the copy gave Claude the same number of message tokens as the original, 62.8k. The old chat is not changed. You cannot scroll back to earlier messages in the copy, so keep the old file.
+That cause is Clusage 6.0.0, an extension that shows Claude usage. Each time a chat file changes, it reads every chat again, and it does not wait for the last read to end. We ran its reader on 7.1 GB of chats:
+
+| One new read every 4 seconds | Reads finished | Most reads at once | Most memory |
+|---|---|---|---|
+| As it is, 7 minutes | 0 | 102 | over 2 GB, still growing |
+| Waiting for the last read, 2.5 minutes | 8 | 1 | under 0.4 GB |
+
+With few chats you may never notice. With many, disable the extension and reload the window. For any other cause, run **Help: Start Extension Bisect** in VS Code.
 
 ## What happens when memory is low
 
@@ -116,19 +129,29 @@ Claude Code in VS Code loads the whole chat file into memory for each open tab. 
 - **Linux.** Mac programs do not run there.
 - **Free services change.** Colab and Kaggle limit free use and can refuse a machine.
 - **One Colab job at a time** for each type of machine. Others wait.
+- **Paid Colab accounts.** If your Google account has paid compute units, Colab may use them. borrowram never buys anything.
 - **Live output** on Colab only. Kaggle and GitHub show it at the end.
 - **It cannot shrink an app that is already open.** `doctor` tells you which one to close.
 
 ## Safety
 
 - It refuses to send files that look like secrets, such as `.env`, private keys and common tokens. This check is simple and can miss things. Use `--never` for private folders.
+- If a job is killed halfway, the next `borrowram` command deletes what it left on Kaggle or GitHub.
 - It refuses public repos on GitHub unless you allow it, because unsaved work would be visible for a short time.
 - Files from the other machine are only written inside the job's own folders.
 - GitHub's terms allow Actions for the project in that repo, not as a general free computer. That is why other jobs go to Colab or Kaggle.
 
 ## Other tools
 
-If you have a server or pay for a cloud, these do more: [Crabbox](https://github.com/openclaw/crabbox) (many clouds and your own machines), [rch](https://github.com/Dicklesworthstone/remote_compilation_helper) (builds on your own workers) and [shunt](https://github.com/PVasileff/shunt) (your own SSH hosts).
+As of December 2026 we found no other tool that acts by itself when memory is low and also sends the job to a free machine. These do one part, or more than borrowram in another direction:
+
+| Tool | Choose it when |
+|---|---|
+| [colab-fleet](https://github.com/yazzang-homelab/colab-fleet) | You want your agent to manage a queue of Colab jobs |
+| [Crabbox](https://github.com/openclaw/crabbox) | You use many clouds or your own machines |
+| [rch](https://github.com/Dicklesworthstone/remote_compilation_helper), [shunt](https://github.com/PVasileff/shunt) | You have your own build workers or SSH hosts |
+| [cozempic](https://github.com/Ruya-AI/cozempic) | You want to clean up long Claude chats |
+| [claude-ram-guard](https://github.com/waleedrizwan/claude-ram-guard) | You want to pause Claude sessions when memory is critical |
 
 ## Tests
 

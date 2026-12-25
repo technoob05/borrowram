@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "borrowram"
+description = "When your laptop runs out of memory, run the heavy command on a free machine instead."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.9"
+dynamic = ["version"]
+
+[project.scripts]
+borrowram = "borrowram:main"
+
+[tool.setuptools]
+py-modules = ["borrowram"]
+
+[tool.setuptools.dynamic]
+version = { attr = "borrowram.VERSION" }
