@@ -1,8 +1,10 @@
 import contextlib
 import io
+import itertools
 import json
 import os
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -275,13 +277,13 @@ class Remote(unittest.TestCase):
         inside, outside, pack = self.job / "a.txt", self.base / "outside.txt", self.base / "out.tar"
         inside.write_text("mine")
         os.link(inside, outside)
-        st = inside.stat()
+        seen = b.stamp(inside)
         with tarfile.open(pack, "w") as t:
             info = tarfile.TarInfo("files" + str(inside))
             info.size = 6
             t.addfile(info, io.BytesIO(b"theirs"))
         with tarfile.open(pack) as t:
-            b.bring_back(t, {str(inside): (st.st_size, st.st_mtime_ns)}, [[str(self.job), True]])
+            b.bring_back(t, {str(inside): seen}, [[str(self.job), True]])
         self.assertEqual((inside.read_text(), outside.read_text()), ("theirs", "mine"))
         inside.write_bytes(b"a " * 2**20 + b"ghp_" + b"a" * 36)
         with self.assertRaisesRegex(b.Stop, "key or token"):
@@ -304,16 +306,118 @@ class Remote(unittest.TestCase):
         self.assertEqual(calls, ["sessions", "new", "stop"])
 
     def test_leftovers_of_a_killed_job_are_deleted_next_time(self):
-        gone = subprocess.Popen(["true"])
-        gone.wait()
         b.LEFT.mkdir()
-        for pid, name in ((gone.pid, "dead"), (os.getpid(), "alive"), (gone.pid, "failed")):
-            (b.LEFT / name).write_text(json.dumps({"pid": pid, "commands": [["false"]] if name == "failed" else [["touch", str(self.base / (name + "-deleted"))]]}))
-        with contextlib.redirect_stderr(io.StringIO()):
+        for name in ("dead", "alive", "failed"):
+            (b.LEFT / name).write_text(json.dumps({"commands": [["false"]] if name == "failed" else [["touch", str(self.base / (name + "-deleted"))]]}))
+        with contextlib.redirect_stderr(io.StringIO()), b.try_lock(b.LEFT / "alive"):
             b.clean_left()
         self.assertTrue((self.base / "dead-deleted").exists())
         self.assertFalse((self.base / "alive-deleted").exists())
         self.assertEqual(sorted(p.name for p in b.LEFT.iterdir()), ["alive", "failed"])
+
+    def test_a_live_machine_is_not_cleaned_by_another_run(self):
+        live, lock = self.base / "live", str(self.base / "machine.lock")
+        live.write_text("")
+        b.LEFT.mkdir()
+        (b.LEFT / "old").write_text(json.dumps({"commands": [["rm", str(live)]], "lock": lock}))
+        with b.try_lock(lock), b.remember(["rm", str(live)], lock=lock), contextlib.redirect_stderr(io.StringIO()):
+            b.clean_left()
+            self.assertTrue(live.exists())
+        with contextlib.redirect_stderr(io.StringIO()):
+            b.clean_left()
+        self.assertFalse(live.exists())
+        self.assertEqual(list(b.LEFT.iterdir()), [])
+
+    def test_a_machine_that_did_not_stop_is_tried_again(self):
+        def fake(*args, timeout=0):
+            return (1, "network") if args[0] == "stop" else (0, "READY")
+        with mock.patch.object(b, "colab", fake), mock.patch.object(b.Path, "home", lambda: self.base), contextlib.redirect_stderr(io.StringIO()):
+            with b.machine(False):
+                pass
+        self.assertEqual(len(list(b.LEFT.iterdir())), 1)
+
+    def test_wrapped_commands_are_heavy(self):
+        heavy = b.DEFAULTS["heavy"]
+        for text in ("sudo make", "command make", "timeout 30 make -j8", "timeout -k 5 10m make", "nice -n 10 make", "CI=1 nohup make &", "cd x && caffeinate -i npm test", "exec cargo build"):
+            self.assertTrue(b.is_heavy(text, heavy), text)
+        for text in ("command -v make", "echo sudo make", "timeout 30 ls make", "cat make"):
+            self.assertFalse(b.is_heavy(text, heavy), text)
+
+    def test_a_note_is_cleaned_after_the_run_is_killed(self):
+        mark = self.base / "cleaned"
+        code = "import borrowram as b, os, signal, pathlib\nb.LEFT = pathlib.Path(%r)\nwith b.remember(['touch', %r]): os.kill(os.getpid(), signal.SIGKILL)" % (str(b.LEFT), str(mark))
+        subprocess.run([sys.executable, "-c", code], cwd=Path(b.__file__).parent)
+        with contextlib.redirect_stderr(io.StringIO()):
+            b.clean_left()
+        self.assertTrue(mark.exists())
+
+    def test_every_merge_case_keeps_local_work(self):
+        path = self.job / "f.txt"
+        copies = [path.with_name("f.txt.borrowram"), path.with_name("f.txt.borrowram-2")]
+        for before, now, first, late in itertools.product((None, "old"), (None, "old", "new"), (None, "merged by hand"), (False, True)):
+            for p in (path, *copies, path.with_name("f.txt.borrowram-3")):
+                p.unlink(missing_ok=True)
+            sent = {}
+            if before:
+                path.write_text(before)
+                st = path.stat()
+                sent[str(path)] = b.stamp(path)
+            if now is None:
+                path.unlink(missing_ok=True)
+            elif now != before:
+                path.write_text(now)
+                if before:
+                    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+            if first:
+                copies[0].write_text(first)
+            work = {now} - {before, None} | {first} - {None}
+            real = b.put
+
+            def slow(name, source, mode, still=None):
+                if late and name == str(path):
+                    path.write_text("typed at the last moment")
+                    work.add("typed at the last moment")
+                return real(name, source, mode, still)
+
+            pack = self.base / "m.tar"
+            with tarfile.open(pack, "w") as t:
+                info = tarfile.TarInfo("files" + str(path))
+                info.size = 6
+                t.addfile(info, io.BytesIO(b"theirs"))
+            with tarfile.open(pack) as t, mock.patch.object(b, "put", slow):
+                b.bring_back(t, sent, [[str(self.job), True]])
+            texts = [p.read_text() for p in self.job.iterdir()]
+            with self.subTest(before=before, now=now, first=first, late=late):
+                self.assertLessEqual(work, set(texts))
+                self.assertIn("theirs", texts)
+
+    def test_a_repo_cannot_name_commands_to_run_here(self):
+        (self.job / b.CONFIG).write_text(json.dumps({"kaggle": "evil", "machines": {"x": "evil"}, "on": "x", "low_memory_mb": 5}))
+        with contextlib.redirect_stderr(io.StringIO()):
+            config = b.load_config(self.job)
+        self.assertEqual((config["kaggle"], config["machines"], config["on"], config["low_memory_mb"]), ("kaggle", {}, "auto", 5))
+
+    def own(self, machine, command="python3 a.py"):
+        b.HOME_CONFIG.write_text(json.dumps({"on": "box", "machines": {"box": machine}}))
+        out, err = io.TextIOWrapper(io.BytesIO()), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = b.run(command, str(self.job))
+        out.flush()
+        return code, out.buffer.getvalue().decode(), err.getvalue()
+
+    @unittest.skipIf(os.path.exists("/.dockerenv"), "this is a container")
+    def test_own_machine_must_be_a_throwaway_one(self):
+        (self.job / "a.py").write_text("1")
+        with mock.patch.dict(os.environ, {"CODESPACES": "", "BORROWRAM_DISPOSABLE": ""}), self.assertRaisesRegex(b.Stop, "not a throwaway"):
+            self.own("bash")
+
+    @unittest.skipUnless(os.environ.get("BORROWRAM_TEST_MACHINE"), "set BORROWRAM_TEST_MACHINE to test a real one")
+    def test_own_machine(self):
+        (self.job / "a.py").write_text("print(open('in.txt').read()); open('kết quả.bin', 'wb').write(bytes(range(256)) * 9000); raise SystemExit(7)")
+        (self.job / "in.txt").write_text("hello")
+        code, out, err = self.own(os.environ["BORROWRAM_TEST_MACHINE"])
+        self.assertEqual((code, out.strip()), (7, "hello"), err)
+        self.assertEqual((self.job / "kết quả.bin").read_bytes(), bytes(range(256)) * 9000)
 
     def test_doctor_counts_crashes_and_names_the_extension(self):
         log = b.VSCODE_LOGS / "x" / "window1" / "renderer.log"
@@ -364,6 +468,9 @@ class Remote(unittest.TestCase):
         self.assertEqual(ask("/Applications/Blender.app/Contents/MacOS/Blender -b -P s.py", 2000)[0], 2)
         self.assertEqual(ask("cat > a.sh <<'E'\nmake\nE\nls", 500)[0], 0)
         self.assertEqual(ask("cat > a.sh <<'E'\nls\nE\nmake", 500)[0], 2)
+        text = ask("cat > a.sh <<'E'\nls\nE\nmake", 500)[1]
+        self.assertIn("THE HEAVY STEP", text)
+        self.assertNotIn("cat > a.sh", text)
         self.assertEqual(ask("python3 small.py", 2000)[0], 0)
         self.assertEqual(ask("python3 small.py", 1000)[0], 2)
         self.assertEqual(ask("ls", 100)[0], 0)

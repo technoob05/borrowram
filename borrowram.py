@@ -4,6 +4,7 @@ import contextlib
 import ctypes
 import fcntl
 import fnmatch
+import hashlib
 import io
 import json
 import mmap
@@ -16,11 +17,12 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
 
-VERSION = "0.3.2"
+VERSION = "0.4.0"
 CONFIG = ".borrowram.json"
 HOME_CONFIG = Path.home() / ".config" / "borrowram.json"
 PAUSE = Path.home() / ".cache" / "borrowram" / "paused-until"
@@ -44,6 +46,8 @@ DEFAULTS = {
     "very_low_memory_mb": 1500,
     "everywhere": False,
     "never": [],
+    "on": "auto",
+    "machines": {},
     "kaggle": "kaggle",
     "kaggle_push": "kaggle kernels push -p {dir}",
     "apps": [r"whisper-cli", r"llama-\w+", r"mlx_\w+", r"[Bb]lender"],
@@ -53,6 +57,7 @@ DEFAULTS = {
         r"make", r"ninja", r"cmake\s+--build", r"latexmk", r"mvn", r"(\./)?gradlew?", r"docker\s+build",
     ],
 }
+PERSONAL = {"on", "machines", "kaggle", "kaggle_push"}
 SECRET_NAMES = [".env", ".env.*", "*.pem", "*.key", "*.p12", "id_rsa*", "id_ed25519*", "credentials.json", "kaggle*.json", "access_token", ".netrc", ".npmrc", ".pypirc"]
 SECRET_OK = [".env.example", ".env.sample", ".env.template", "*.pub"]
 SECRET_TEXT = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\s|\\r|\\n){1,4}(?:Proc-Type|[A-Za-z0-9+/]{20})|\bgh[pousr]_[A-Za-z0-9]{36}|\bgithub_pat_[A-Za-z0-9_]{60,}|\bsk-ant-[A-Za-z0-9_-]{20,}|\bAKIA[0-9A-Z]{16}\b|\bhf_[A-Za-z0-9]{30,}|\bKGAT_[A-Za-z0-9]{20,}|\bAIza[0-9A-Za-z_-]{35}|\bsk-proj-[A-Za-z0-9_-]{20,}|\bxox[abprs]-[0-9A-Za-z-]{20,}")
@@ -174,6 +179,9 @@ def load_config(root):
         unknown = set(extra) - set(DEFAULTS)
         if unknown:
             raise Stop("unknown key in %s: %s" % (path, ", ".join(sorted(unknown))))
+        if path != HOME_CONFIG and PERSONAL & set(extra):
+            say("ignored in %s: %s. Set it in %s" % (path, ", ".join(sorted(PERSONAL & set(extra))), HOME_CONFIG))
+            extra = {k: v for k, v in extra.items() if k not in PERSONAL}
         extra["never"] = config["never"] + extra.get("never", [])
         config.update(extra)
     return config
@@ -300,70 +308,125 @@ def cancel(slug, branch):
             gh("-X", "POST", "repos/%s/actions/runs/%d/cancel" % (slug, run["id"]))
 
 
-def put(path, source, mode):
+def put(path, source, mode, still=None):
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    if still is None:
+        with open(path, "xb") as out:
+            try:
+                shutil.copyfileobj(source, out)
+                os.chmod(path, mode)
+            except BaseException:
+                os.unlink(path)
+                raise
+        return True
     handle, part = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".borrowram-")
     try:
         with open(handle, "wb") as out:
             shutil.copyfileobj(source, out)
         os.chmod(part, mode)
-        os.replace(part, path)
-    except BaseException:
-        os.unlink(part)
-        raise
+        if still():
+            os.replace(part, path)
+            return True
+        return False
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(part)
+
+
+def keep_both(path, body, mode):
+    for i in range(1, 1000):
+        name = "%s.borrowram%s" % (path, "-%d" % i if i > 1 else "")
+        with contextlib.suppress(FileExistsError):
+            put(name, io.BytesIO(body), mode)
+            return name
+    raise Stop("too many saved copies of %s" % path)
+
+
+def write_back(path, body, mode, still):
+    with contextlib.suppress(FileExistsError):
+        if put(path, io.BytesIO(body), mode, still):
+            return None
+    return keep_both(path, body, mode)
 
 
 @contextlib.contextmanager
-def remember(*commands):
+def try_lock(path):
+    with open(path, "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        yield True
+
+
+@contextlib.contextmanager
+def remember(*commands, lock=None):
     LEFT.mkdir(parents=True, exist_ok=True)
     note = LEFT / uuid.uuid4().hex
-    note.write_text(json.dumps({"pid": os.getpid(), "commands": commands}))
-    try:
-        yield
-    finally:
-        note.unlink()
+    draft = LEFT.with_name("draft-" + note.name)
+    with open(draft, "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        json.dump({"commands": commands, "lock": lock}, f)
+        f.flush()
+        os.rename(draft, note)
+        keep = []
+        try:
+            yield keep
+        finally:
+            if not keep:
+                note.unlink()
 
 
 def clean_left():
     for note in LEFT.glob("*"):
-        with contextlib.suppress(OSError, ValueError, KeyError, subprocess.TimeoutExpired):
-            data = json.loads(note.read_text())
-            try:
-                os.kill(data["pid"], 0)
+        with contextlib.suppress(OSError, ValueError, KeyError, subprocess.TimeoutExpired), try_lock(note) as dead:
+            data = json.loads(note.read_text()) if dead else None
+            if not data:
                 continue
-            except ProcessLookupError:
-                pass
-            say("deleting what a stopped job left online")
-            failed = [words for words in data["commands"] if subprocess.run(words, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120).returncode]
-            if not failed or time.time() - note.stat().st_mtime > 3 * 86400:
-                note.unlink()
+            with try_lock(data["lock"]) if data.get("lock") else contextlib.nullcontext(True) as idle:
+                if not idle:
+                    continue
+                say("deleting what a stopped job left online")
+                failed = [words for words in data["commands"] if subprocess.run(words, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120).returncode]
+                if not failed or time.time() - note.stat().st_mtime > 3 * 86400:
+                    note.unlink()
 
 
 def apply_changes(root, ref, result):
     done, aside = [], []
     base = root.resolve()
+
+    def local(name):
+        path = root / name
+        return git_text(root, "hash-object", "--", name) if path.is_file() else None if os.path.lexists(path) else "0" * 40
+
     for c in result["changes"]:
         path = root / c["path"]
         parent = path.parent.resolve()
         if c["mode"] in ("120000", "160000") or path.is_symlink() or not (parent == base or base in parent.parents):
             aside.append(c["path"] + " (link, not copied)")
             continue
-        local = git_text(root, "hash-object", "--", c["path"]) if path.is_file() else "0" * 40
-        if local == c["new"]:
+        now = local(c["path"])
+        if now == c["new"]:
             continue
-        if path.is_dir() or local != c["old"]:
-            if c["status"] == "D":
+        if c["status"] == "D":
+            if now == c["old"]:
+                path.unlink()
+                done.append(c["path"])
+            else:
                 aside.append(c["path"] + " (deleted there, kept here)")
-                continue
-            path = path.with_name(path.name + ".borrowram")
-            aside.append(str(path.relative_to(root)) + " (you changed the original meanwhile)")
-        elif c["status"] == "D":
-            path.unlink()
-            done.append(c["path"])
             continue
+        body = git(root, "cat-file", "--filters", "%s:files/%s" % (ref, c["path"]))
+        mode = 0o755 if c["mode"] == "100755" else 0o644
+        if now != c["old"]:
+            other = keep_both(str(path), body, mode)
+        else:
+            other = write_back(str(path), body, mode, None if now == "0" * 40 else lambda: local(c["path"]) == c["old"])
+        if other:
+            aside.append(os.path.relpath(other, root) + " (you changed the original meanwhile)")
         else:
             done.append(c["path"])
-        put(path, io.BytesIO(git(root, "cat-file", "--filters", "%s:files/%s" % (ref, c["path"]))), 0o755 if c["mode"] == "100755" else 0o644)
     return done, aside
 
 
@@ -510,6 +573,17 @@ def folder_files(folder):
             yield os.path.join(base, n)
 
 
+def stamp(path):
+    seen, size = hashlib.sha256(), 0
+    with open(path, "rb") as f:
+        while True:
+            part = f.read(2**20)
+            if not part:
+                return size, seen.digest()
+            seen.update(part)
+            size += len(part)
+
+
 def pick_files(command, cwd, root, extra, limit_mb):
     base = str(root or cwd)
     if root:
@@ -534,8 +608,7 @@ def pick_files(command, cwd, root, extra, limit_mb):
                     if reason != "near":
                         programs.append(path)
                     return
-            st = os.stat(path)
-            want[path] = (st.st_size, st.st_mtime_ns)
+            want[path] = stamp(path)
 
     named = named_paths(command, cwd)
     for p in named | {os.path.abspath(os.path.join(cwd, x)) for x in extra}:
@@ -643,14 +716,18 @@ def machine(gpu):
             fcntl.flock(lock, fcntl.LOCK_EX)
         if name in colab("sessions", timeout=60)[1]:
             colab("stop", "-s", name, timeout=60)
-        with remember(["colab", "stop", "-s", name]):
+        with remember(["colab", "stop", "-s", name], lock=str(folder / (name + ".lock"))) as keep:
             try:
                 code, text = colab("new", "-s", name, *(["--gpu", "T4"] if gpu else []), timeout=300)
                 if code or "READY" not in text:
-                    raise Stop("Colab gave no machine: " + text[-600:])
+                    raise Stop("Colab gave no machine. Try again later, or use --on kaggle or your own machine. It said: " + " ".join(re.sub(r"[│╭╮╰╯─]+", " ", text[-400:]).split()))
                 yield name
             finally:
-                colab("stop", "-s", name, timeout=60)
+                keep.append("not stopped yet")
+                if colab("stop", "-s", name, timeout=60)[0]:
+                    say("Colab did not confirm the stop. The next borrowram command tries again")
+                else:
+                    keep.clear()
 
 
 def bring_back(archive, sent, watch):
@@ -666,13 +743,18 @@ def bring_back(archive, sent, watch):
         if not inside or not real_ok or os.path.islink(path) or "/.git/" in path:
             aside.append(path + " (outside the job folder, not copied)")
             continue
-        if os.path.lexists(path):
-            st = os.stat(path)
-            if sent.get(path) != (st.st_size, st.st_mtime_ns):
-                path += ".borrowram"
-                aside.append(path + " (your own copy was kept)")
-        put(path, archive.extractfile(m), 0o755 if m.mode & 0o100 else 0o644)
-        if not path.endswith(".borrowram"):
+        body, mode = archive.extractfile(m).read(), 0o755 if m.mode & 0o100 else 0o644
+
+        def untouched():
+            with contextlib.suppress(OSError):
+                return sent.get(path) == stamp(path)
+            return False
+
+        exists = os.path.lexists(path)
+        other = keep_both(path, body, mode) if exists and not untouched() else write_back(path, body, mode, untouched if exists else None)
+        if other:
+            aside.append(other + " (your own copy was kept)")
+        else:
             done.append(path)
     return done, aside
 
@@ -732,7 +814,7 @@ def on_kaggle(job, pack, back, minutes, note, config):
     say("sending %s to a Kaggle machine (31 GB memory, account %s)" % (note, user))
     base = shlex.split(config["kaggle"])
     pushed = False
-    with remember([*base, "kernels", "delete", "-y", kernel], [*base, "datasets", "delete", "-y", full]):
+    with remember([*base, "kernels", "delete", "-y", kernel], [*base, "datasets", "delete", "-y", full]) as keep:
         try:
             code, text = kaggle("datasets", "create", "-p", str(data), timeout=3600)
             if code or "error" in text.lower() or "Authentication required" in text:
@@ -771,21 +853,82 @@ def on_kaggle(job, pack, back, minutes, note, config):
             if pushed:
                 kaggle("kernels", "delete", "-y", kernel)
             if kaggle("datasets", "delete", "-y", full)[0]:
-                say("Kaggle did not confirm the delete. Check https://www.kaggle.com/datasets/" + full)
+                keep.append("not deleted yet")
+                say("Kaggle did not confirm the delete. The next borrowram command tries again. Check https://www.kaggle.com/datasets/" + full)
+
+
+OWN = r'''
+{
+[ -e /.dockerenv ] || [ -e /run/.containerenv ] || [ -n "$CODESPACES$BORROWRAM_DISPOSABLE" ] || { echo "@MARK@ refused"; exit 1; }
+command -v python3 >/dev/null && command -v timeout >/dev/null || { echo "@MARK@ python"; exit 1; }
+head -c @PACK@ > /tmp/borrowram-in.tar.gz
+head -c @BOOT@ > /tmp/borrowram-boot.py
+timeout -k 10 @SECONDS@ python3 /tmp/borrowram-boot.py < /dev/null
+echo; echo "@MARK@ $(wc -c < /tmp/borrowram-out.tar.gz)"; cat /tmp/borrowram-out.tar.gz; exit
+}
+'''
+
+
+def on_own(job, pack, back, minutes, note, name, words):
+    job.update(input="/tmp/borrowram-in.tar.gz", output="/tmp/borrowram-out.tar.gz")
+    boot = ("JOB = %r\n%s" % (json.dumps(job), BOOT)).encode()
+    mark = "borrowram-" + uuid.uuid4().hex
+    script = OWN.lstrip()
+    for key, value in (("MARK", mark), ("PACK", os.path.getsize(pack)), ("BOOT", len(boot)), ("SECONDS", minutes * 60)):
+        script = script.replace("@%s@" % key, str(value))
+    say("sending %s to %s" % (note, name))
+    try:
+        p = subprocess.Popen(words, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    except OSError as e:
+        raise Stop("cannot start the machine %s: %s" % (name, e))
+
+    def feed():
+        with contextlib.suppress(OSError), p.stdin, open(pack, "rb") as f:
+            p.stdin.write(script.encode())
+            shutil.copyfileobj(f, p.stdin)
+            p.stdin.write(boot)
+
+    threading.Thread(target=feed, daemon=True).start()
+    clock = threading.Timer(minutes * 60 + 600, p.kill)
+    clock.start()
+    try:
+        for line in p.stdout:
+            if not line.startswith(mark.encode()):
+                sys.stdout.buffer.write(line)
+                sys.stdout.buffer.flush()
+                continue
+            answer = line.split()[1:]
+            if answer == [b"refused"]:
+                raise Stop("%s is not a throwaway machine, so nothing was sent. Start a container there, for example: ssh HOST docker run --rm -i python:3.13 bash" % name)
+            if answer == [b"python"]:
+                raise Stop("%s needs python3 and timeout. The image python:3.13 has both" % name)
+            size = int(answer[0]) if answer else 0
+            body = p.stdout.read(size)
+            if size and len(body) == size:
+                Path(back).write_bytes(body)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                p.wait(20)
+            return
+    finally:
+        clock.cancel()
+        p.kill()
+        p.wait()
 
 
 def run_remote(command, cwd, on="colab", send=(), gpu=False):
-    if gpu and on == "kaggle":
-        raise Stop("--gpu works on Colab only")
+    if gpu and on != "colab":
+        raise Stop("--gpu works on Colab only. For your own machine, put the GPU in its command, for example docker run --gpus all")
     cwd = os.path.abspath(cwd)
     root = find_root(cwd)
     config = load_config(root or Path(cwd))
+    if on not in ("colab", "kaggle") and on not in config["machines"]:
+        raise Stop("no machine is called %s. Add it under machines in %s" % (on, HOME_CONFIG))
     files, programs, left, named = pick_files(command, cwd, root, send, config["max_send_mb"])
     for path in [cwd, *files]:
         if is_blocked(path, config):
             raise Stop("%s is on your never list, so nothing was sent" % path)
     refuse_secrets(files)
-    total = sum(size for size, _ in files.values())
+    total = sum(x[0] for x in files.values())
     if total > 2 * 2**30:
         raise Stop("%.1f GB to send is too much. Name only the files the command needs" % (total / 2**30))
     base = str(root or cwd)
@@ -807,6 +950,8 @@ def run_remote(command, cwd, on="colab", send=(), gpu=False):
                 t.add(path, path, recursive=False)
         if on == "kaggle":
             on_kaggle(job, pack, back, minutes, note, config)
+        elif on != "colab":
+            on_own(job, pack, back, minutes, note, on, shlex.split(config["machines"][on]))
         else:
             on_colab(job, pack, back, gpu, minutes, note)
         if not os.path.exists(back):
@@ -892,6 +1037,8 @@ def demo():
 
 
 def run(command, cwd, on="auto", get=(), send=(), gpu=False, allow_public=False):
+    if on == "auto" and not gpu:
+        on = load_config(find_root(cwd) or Path(cwd))["on"]
     if on == "auto":
         root = find_root(cwd)
         on = "colab"
@@ -915,7 +1062,7 @@ def available_mb():
 
 def is_heavy(command, patterns):
     command = re.sub(r"(<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n).*?\n\s*\2(?=\n|$)", r"\1", command, flags=re.S)
-    launch = r"(?:^|[\n;&|(]|\b(?:ba|z|da)?sh\s+-\w*c\s+['\"])\s*(?:\w+=\S*\s+)*(?:(?:time|nice|env|uv\s+run|poetry\s+run|npx|bunx|python3?\s+-m)\s+)*(?:\S*/)?(?:%s)(?=\s|$|[;&|)'\"])(?![^\n;&|]*\s(?:--help|--version|-h)(?=\s|$))"
+    launch = r"(?:^|[\n;&|(]|\b(?:ba|z|da)?sh\s+-\w*c\s+['\"])\s*(?:(?:\w+=\S*|(?:time|nice|env|sudo|command(?!\s+-[vV])|exec|nohup|caffeinate|timeout|uv\s+run|poetry\s+run|npx|bunx|python3?\s+-m)(?:\s+(?:-[\w=.-]+|\d+[smhd]?))*)\s+)*(?:\S*/)?(?:%s)(?=\s|$|[;&|)'\"])(?![^\n;&|]*\s(?:--help|--version|-h)(?=\s|$))"
     return any(re.search(launch % p, command) for p in patterns)
 
 
@@ -958,6 +1105,9 @@ def hook(stream):
     else:
         advice = "borrowram run -- " + shlex.quote(command)
         after = "Folder paths are the same there. Changed files come back by themselves. Add --gpu for a T4 GPU, or --send PATH for a large file it needs."
+    if app is False and "\n" in command.strip():
+        advice = "borrowram run -- 'THE HEAVY STEP'"
+        after = "Your command has several steps. Write files and make edits here first, then send only the heavy step. " + after
     print("Only %.1f GB of memory is available on this computer, so this heavy command was not started.\n"
           "Run it on a free machine instead. Use this as the whole command, with no cd, pipe or other command around it, and allow up to 10 minutes:\n  %s\n%s\n"
           "The user turned borrowram on for this folder, so sending the files this command needs is allowed.\n"
@@ -1142,7 +1292,7 @@ def main(argv=None):
     parser.add_argument("--version", action="version", version=VERSION)
     sub = parser.add_subparsers(dest="action", required=True)
     p = sub.add_parser("run", help="run a command on a free machine and bring changed files back")
-    p.add_argument("--on", choices=["auto", "colab", "kaggle", "github"], default="auto")
+    p.add_argument("--on", default="auto", metavar="MACHINE", help="colab, kaggle, github, or a name from machines in your settings")
     p.add_argument("--gpu", action="store_true", help="use a free T4 GPU")
     p.add_argument("--send", action="append", default=[], metavar="PATH", help="also send this file or folder")
     p.add_argument("--get", action="append", default=[], metavar="GLOB", help="also bring back this ignored file, for example build/*.pdf")
