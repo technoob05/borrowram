@@ -8,6 +8,6 @@ jobs:
     runs-on: ubuntu-latest
     environment: pypi
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: pipx run build
       - uses: pypa/gh-action-pypi-publish@release/v1

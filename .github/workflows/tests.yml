@@ -14,9 +14,6 @@ jobs:
         python: ["3.9", "3.14"]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
-      - run: python -m unittest
-      - run: pip install . && borrowram --version
+      - uses: actions/checkout@v5
+      - run: pipx run uv run --no-project --python ${{ matrix.python }} python -m unittest
+      - run: pipx run uv tool run --python ${{ matrix.python }} --from . borrowram --version
