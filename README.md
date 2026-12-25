@@ -12,9 +12,11 @@
   <a href="#try-it-in-a-minute">Try it</a> · <a href="#let-claude-code-use-it">Use it with Claude Code</a> · <a href="#commands">Commands</a> · <a href="#limits">Limits</a> · <a href="#fair-use">Fair use</a>
 </p>
 
-Coding agents start builds, renders and transcriptions without checking whether your laptop can hold them. `borrowram` checks first. When memory is low, it stops the heavy command and tells the agent to run it on a free Colab, Kaggle or GitHub machine. The output, the exit code and the changed files come back to your folder, and nothing you edited meanwhile is overwritten.
+**When a job fills your laptop's memory, `borrowram` freezes it instead of letting it crash everything, and finishes it on a free machine.**
 
-<p align="center"><img src="assets/steps.svg" width="100%" alt="1. A heavy job starts. 2. The ram takes it away. 3. The results come home."></p>
+Coding agents start builds, tests and scripts without checking whether your laptop can hold them. `borrowram` watches the job. If memory runs out, the job stops where it is, a free Colab machine runs it from the files as they were at the start, and the output, the exit code and the changed files come back to your folder. With Claude Code, it also remembers the command and sends it away at once when it would not fit again.
+
+<p align="center"><img src="assets/steps.svg" width="100%" alt="1. A job fills the memory. 2. It is frozen, not killed. 3. The ram finishes it on another machine."></p>
 
 It is one Python file with no dependencies. You need no server and no card.
 
@@ -28,9 +30,23 @@ uv tool install git+https://github.com/technoob05/borrowram
 borrowram demo
 ```
 
-![borrowram demo: a laptop with 3.9 GB available runs an 8 GB job on a free Colab machine in 26 seconds](demo/demo.svg)
+![borrowram demo: a job that grows to 8 GB is frozen at 1 GB on a laptop with 3.9 GB available and finished on a free Colab machine, 27 seconds for that part](demo/demo.svg)
 
-The demo holds 8 GB of memory on a free machine and brings one small file back. It sends nothing of yours and changes no settings.
+This is a real run. The demo job is stopped at 1 to 1.5 GB on your laptop, sends nothing of yours and changes no settings.
+
+## How the rescue works
+
+```sh
+borrowram guard -- python3 simulate.py
+```
+
+1. `guard` copies the files the job needs, then starts the job here as usual.
+2. When less than 1 GB of memory is left, it freezes the job. Nothing is lost, and the job stops growing.
+3. It asks whether to finish the job elsewhere (`borrowram finish`), let it go on here (`borrowram thaw`) or close it (`borrowram drop`). With `"agree": true`, or when you type the command yourself in a terminal, it finishes it elsewhere at once.
+4. The other machine runs the command **again from the beginning**, from the copied files. borrowram does not move a running process.
+5. Only when that run ends without an error do its files replace the half-written ones, which are kept as `name.unfinished`. An edit you made to such a file while the job was running is in that copy too. Then the frozen job is closed. If anything fails, no file here changes and the frozen job is still there.
+
+Because the command runs again, do not use it for a job that must happen only once, such as sending an e-mail or changing a database.
 
 ## Which machine
 
@@ -39,9 +55,12 @@ The demo holds 8 GB of memory on a free machine and brings one small file back. 
 | Colab (default) | 12 GB | T4 with `--gpu` | Scripts, renders, transcription | `colab` command line tool |
 | Kaggle | 31 GB | Not used here | Data and machine learning jobs that need more memory | `kaggle` command line tool |
 | GitHub Actions | 8 GB private, 16 GB public | No | The repo's own builds and tests | `gh auth login` |
+| GitHub Codespaces (not tested yet) | 8 GB | No | A second choice when Colab says no | `gh auth refresh -h github.com -s codespace` |
 | Your own machine | What it has | What it has | Anything, with no free service in between | `ssh` |
 
-Choose with `--on colab`, `--on kaggle` or `--on github`. Without `--on`, builds and tests in a repo with a `.borrowram.json` file go to GitHub and everything else goes to Colab.
+If a machine is not available, borrowram tries the next one in `then` and your own machines. For example, `"then": ["kaggle"]`.
+
+Choose one yourself with `--on colab`, `--on kaggle`, `--on github` or `--on codespace`. Without `--on`, builds and tests in a repo with a `.borrowram.json` file go to GitHub and everything else goes to Colab.
 
 ### Your own machine
 
@@ -63,7 +82,6 @@ They are not built in, because we have not tested them.
 
 | Service | Free allowance | Most memory | Card |
 |---|---|---|---|
-| [GitHub Codespaces](https://docs.github.com/en/billing/concepts/product-billing/github-codespaces) | 120 core hours a month | Not stated there | Not needed until the quota is used |
 | [Vercel Sandbox](https://vercel.com/docs/sandbox/pricing) | 5 CPU hours and 420 GB hours a month, 45 minutes at a time | 8 GB | Not stated there |
 | [Daytona](https://www.daytona.io/pricing) | $200 once | Not stated there | No |
 | [E2B](https://e2b.dev/pricing) | $100 once, 1 hour at a time | 8 GB | No, but some accounts must pay $5 to verify |
@@ -77,11 +95,11 @@ They are not built in, because we have not tested them.
 ## Let Claude Code use it
 
 ```sh
-borrowram install --sandbox
+borrowram install --sandbox --rescue
 borrowram init --everywhere --never ~/private-folder
 ```
 
-`install` adds one check to `~/.claude/settings.json` and keeps a copy of the old file. `--sandbox` lets only `borrowram run` and `borrowram transcribe` work outside Claude's command sandbox, which otherwise blocks the sign-in tools on a Mac. Files in a `--never` folder are never sent. To turn the check on for one repo only, run `borrowram init` there instead.
+`install` adds one check to `~/.claude/settings.json` and keeps a copy of the old file. `--sandbox` lets only the borrowram commands `run`, `transcribe`, `finish`, `thaw` and `drop` work outside Claude's command sandbox, which otherwise blocks the sign-in tools on a Mac. `--rescue` puts `borrowram guard` in front of heavy commands. Leave it out if you use permission rules such as "allow pytest", because Claude Code then sees a command that starts with `borrowram`. Files in a `--never` folder are never sent. To turn the check on for one repo only, run `borrowram init` there instead.
 
 Claude may still ask before it sends a file. That is on purpose: you decide what leaves your laptop. To agree in advance, say this in your prompt. You can also put it in your own `CLAUDE.md`. We tested both:
 
@@ -92,6 +110,7 @@ For Kaggle, install and sign in to the `kaggle` tool. For GitHub, run `gh auth l
 ## Commands
 
 ```sh
+borrowram guard -- python3 maybe_heavy.py
 borrowram run -- python3 heavy.py
 borrowram run --gpu -- python3 train.py
 borrowram transcribe talk.mp4 --format srt
@@ -101,11 +120,13 @@ borrowram pause 30
 borrowram demo
 ```
 
-**run** keeps the same folder paths on the other machine. It sends your folder, the files your command names, and the files your scripts name or import. Lean, LaTeX and Blender are installed there when the command needs them.
+**guard** runs a command here and freezes it if it fills the memory. See [how the rescue works](#how-the-rescue-works).
+
+**run** sends a command away at once. It keeps the same folder paths on the other machine. It sends your folder, the files your command names, and the files your scripts name or import. Lean, LaTeX and Blender are installed there when the command needs them.
 
 **transcribe** runs Whisper large v3 turbo on a free GPU, so no model is loaded on your laptop. It writes the text next to each file.
 
-**doctor** groups memory use by app and looks for the cause of VS Code extension crashes. See the next section.
+**doctor** groups memory use by app, lists frozen jobs and looks for the cause of VS Code extension crashes. See the next section.
 
 **pause** turns the check off for some minutes. `borrowram pause 0` turns it on again.
 
@@ -113,8 +134,8 @@ borrowram demo
 
 ## What happens when memory is low
 
-1. Claude is about to run a heavy command.
-2. If less than 3 GB is available, the check refuses builds, tests, local models and Blender. Below 1.5 GB it also refuses Python scripts. It shows the `borrowram` command to use.
+1. Claude is about to run a heavy command. With enough memory, it runs here, and with `--rescue` it is watched.
+2. If less than 3 GB is available, the check refuses builds, tests, local models and Blender. Below 1.5 GB it also refuses Python scripts. A command that had to be frozen before is refused whenever it would not fit. It shows the `borrowram` command to use.
 3. Claude runs that command, and your normal permission rules apply to it.
 4. Changed files come back. If you edited a file meanwhile, your version stays and the other one is saved as `name.borrowram`. A saved copy is never replaced: the next one is `name.borrowram-2`.
 5. The machine is released. On Kaggle and GitHub the uploaded copy is deleted.
@@ -124,13 +145,18 @@ borrowram demo
 <details>
 <summary>Every setting and its default</summary>
 
-`~/.config/borrowram.json` is for every folder and `.borrowram.json` is for one repo. Every key is optional. `on`, `machines`, `kaggle` and `kaggle_push` only count in your own file, so a repo you cloned cannot choose what runs on your laptop.
+`~/.config/borrowram.json` is for every folder and `.borrowram.json` is for one repo. Every key is optional. `on`, `machines`, `then`, `rescue`, `agree`, `kaggle` and `kaggle_push` only count in your own file, so a repo you cloned cannot choose what runs on your laptop.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `setup` | empty | Command that installs what your project needs |
 | `low_memory_mb` | `3000` | Refuse heavy commands below this |
 | `very_low_memory_mb` | `1500` | Also refuse Python scripts below this |
+| `rescue` | `false` | Watch heavy commands in Claude Code and freeze them when memory runs out |
+| `rescue_mb` | `1000` | Freeze a watched job when less than this is left |
+| `freeze_mb` | `0` | Also freeze a watched job that itself uses more than this. `0` turns it off |
+| `agree` | `false` | Finish a frozen job elsewhere without asking |
+| `then` | `[]` | Machines to try when the first one is not available |
 | `everywhere` | `false` | Check in every folder |
 | `never` | `[]` | Folders whose files are never sent |
 | `heavy`, `apps` | common tools | Patterns for commands that count as heavy |
@@ -182,6 +208,8 @@ We measured one extension process at 4.2 GB a few minutes before it crashed. Tha
 ## Limits
 
 - **Start time.** Every job starts on a clean machine. The quickest took 13 seconds in total. For a short job, your laptop is faster.
+- **No questions.** `guard` is for commands that run on their own. A command that waits for you to type gets no input.
+- **A rescue starts again.** The time the job already spent here is lost. A frozen job keeps the memory it has until it is finished elsewhere or closed.
 - **Linux.** Mac programs do not run there.
 - **Free services change.** Colab and Kaggle limit free use and can refuse a machine.
 - **One Colab job at a time** for each type of machine. Others wait.
@@ -208,7 +236,7 @@ These machines are free because their owners allow it, so use borrowram for sing
 
 ## Other tools
 
-The parts are not new. Hooks that refuse a heavy command exist, and so do tools that run a command elsewhere. As of 25 December 2026 we found no other tool that does all of this: it acts only when memory is low, for any heavy command, and sends the job to a free machine you already have access to. If you know one, please open an issue.
+The parts are not new. Hooks that refuse a heavy command exist, and so do tools that run a command elsewhere. Cluster systems such as HTCondor and Nextflow can run a failed job again with more memory, and some tools freeze a job on your own computer. As of 25 December 2026 we found no other tool that does this for a laptop: freeze the job that fills the memory, finish it on a free machine, and remember it for next time. If you know one, please open an issue.
 
 | Tool | Choose it when |
 |---|---|
@@ -225,13 +253,16 @@ The parts are not new. Hooks that refuse a heavy command exist, and so do tools 
 ```sh
 python3 -m unittest
 python3 proofs/lifecycle.py
+python3 proofs/rescue.py
 cd proofs && lean Merge.lean
 ```
 
 - **Your edits survive.** [`Merge.lean`](proofs/Merge.lean) proves it for the merge rule: whatever comes back, in any order, a file whose content was not sent keeps its content. It also proves that every result is saved somewhere. A test runs the real code through 24 cases, including an edit made at the last moment.
+- **The rescue works on real machines.** On every change, a test freezes a growing job, finishes it over a real SSH connection in a container and checks the files. Before the release we ran it on Colab from a real Claude Code session.
 - **Machines get released.** [`lifecycle.py`](proofs/lifecycle.py) tries every order of steps of three runs, with a kill at any step and one failed stop. With the rules of version 0.3.2 it finds two faults: a run could stop another run's machine, and a machine could stay on unnoticed. In 0.4.0 it finds none.
+- **A frozen job is never lost or left running unseen.** [`rescue.py`](proofs/rescue.py) does the same for `guard`, `finish` and `thaw`, with a kill at any step. It finds a fault as soon as one of three rules is taken out, and none with all three.
 
-Both check a model of the rules, not every line of Python. One gap is left: between the last look at a file and its replacement there is a moment, far below a second, in which an edit could be lost.
+These check models of the rules, not every line of Python. One gap is left: between the last look at a file and its replacement there is a moment, far below a second, in which an edit could be lost.
 
 ## Licence
 

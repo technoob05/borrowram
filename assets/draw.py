@@ -38,6 +38,12 @@ def crate(label="8 GB", flip=False):
             % (INK, CRATE, INK, '<g transform="scale(-1 1)">%s</g>' % word if flip else word))
 
 
+def ice():
+    return ('<path d="M-96 -58L-84 -72H88L98 -58V62L86 72H-86L-98 60Z" fill="#8fd3ff" fill-opacity=".55" stroke="%s" stroke-width="7" stroke-linejoin="round"/>'
+            '<path d="M-84 -34V-56H-58M-84 -16V-8M66 56H84V34" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>'
+            '<path d="M-60 72l8 24l8 -24M-22 72l6 16l6 -16M34 72l9 28l9 -28" fill="#cfeeff" stroke="%s" stroke-width="5" stroke-linejoin="round"/>' % (INK, INK))
+
+
 def horn():
     points = []
     for i in range(61):
@@ -121,22 +127,22 @@ def scene(h, big):
 
 
 def steps():
-    out, names = "", ("A heavy job starts", "The ram takes it away", "The results come home")
-    skies = ("#ffd9c7", SKY, "#bfe6f5")
+    out, names = "", ("A job fills the memory", "Frozen, not killed", "Finished elsewhere")
+    skies = ("#ffd9c7", "#bfe6f5", SKY)
     for i in range(3):
         x = i * 432
         body = '<rect width="416" height="330" fill="%s"/><path d="M0 238C120 218 280 252 416 226V330H0Z" fill="%s"/>' % (skies[i], HILL)
         if i == 0:
             body += at(208, 262, laptop("crushed"), 1.0) + at(208, 68, crate(), 0.92, cls="bob")
         if i == 1:
-            body += at(332, 240, stable(), 0.53) + at(122, 266, ram(load=at(-14, -262, crate())), 0.68)
+            body += at(208, 262, laptop("calm"), 1.0) + at(208, 62, crate() + ice(), 0.8)
         if i == 2:
-            body += at(86, 262, laptop("calm"), 0.68) + at(312, 266, ram(mouth=scroll()), 0.68, flip=True)
+            body += at(332, 240, stable(), 0.53) + at(122, 266, ram(load=at(-14, -262, crate())), 0.68)
         out += '<g transform="translate(%d 0)"><clipPath id="p%d"><rect width="416" height="400" rx="22"/></clipPath><g clip-path="url(#p%d)">%s<rect y="296" width="416" height="104" fill="%s"/>%s%s</g></g>' % (
             x, i, i, body, INK, text(30, 361, 42, str(i + 1), SKY), text(66, 359, 31, names[i], "#fff", 600))
     return out
 
 
 (HERE / "banner.svg").write_text(page(1280, 560, "borrowram. Your laptop is out of memory. Free machines are not.", scene(560, 118)))
-(HERE / "steps.svg").write_text(page(1280, 400, "A heavy job starts. The ram takes it away. The results come home.", steps(), 0))
+(HERE / "steps.svg").write_text(page(1280, 400, "A job fills the memory. It is frozen, not killed. The ram finishes it on another machine.", steps(), 0))
 (HERE.parent / "launch" / "social.svg").write_text(page(1280, 640, "borrowram", scene(640, 118), 0)) if (HERE.parent / "launch").exists() else None

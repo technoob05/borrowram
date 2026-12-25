@@ -28,7 +28,7 @@ jobs:
           sudo systemctl start ssh
           ssh-keyscan localhost >> ~/.ssh/known_hosts
           docker pull -q python:3.13
-      - run: python3 -m unittest -v test_borrowram.Remote.test_own_machine
+      - run: python3 -m unittest -v test_borrowram.Remote.test_own_machine test_borrowram.Remote.test_rescue_on_a_real_machine
         env:
           BORROWRAM_TEST_MACHINE: ssh localhost docker run --rm -i python:3.13 bash
       - run: test -z "$(docker ps -q)"
@@ -37,6 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: python3 proofs/lifecycle.py
+      - run: python3 proofs/rescue.py
       - run: |
           curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           cd proofs && ~/.elan/bin/lean Merge.lean | tee out.txt
