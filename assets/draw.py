@@ -127,7 +127,7 @@ def scene(h, big):
 
 
 def steps():
-    out, names = "", ("A job fills the memory", "Frozen, not killed", "Finished somewhere else")
+    out, names = "", ("A job fills the memory", "Frozen, not killed", "Finished elsewhere")
     skies = ("#ffd9c7", "#bfe6f5", SKY)
     for i in range(3):
         x = i * 432

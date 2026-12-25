@@ -14,7 +14,7 @@
 
 **When a job fills your laptop's memory, `borrowram` freezes it instead of letting it crash everything, and finishes it on a free machine.**
 
-Coding agents start builds, tests and scripts without checking whether your laptop can hold them. `borrowram` watches the job. If memory runs out, the job stops where it is, a free Colab machine runs it from the files as they were at the start, and the output, the exit code and the changed files come back to your folder. The next time, that command goes straight to the bigger machine.
+Coding agents start builds, tests and scripts without checking whether your laptop can hold them. `borrowram` watches the job. If memory runs out, the job stops where it is, a free Colab machine runs it from the files as they were at the start, and the output, the exit code and the changed files come back to your folder. With Claude Code, it also remembers the command and sends it away at once when it would not fit again.
 
 <p align="center"><img src="assets/steps.svg" width="100%" alt="1. A job fills the memory. 2. It is frozen, not killed. 3. The ram finishes it on another machine."></p>
 
