@@ -622,6 +622,15 @@ print('last line')
         with mock.patch.dict(os.environ, {"CODESPACES": "", "BORROWRAM_DISPOSABLE": ""}), self.assertRaisesRegex(b.Stop, "not a throwaway"):
             self.own("bash")
 
+    def test_a_frozen_job_can_ask_for_a_gpu(self):
+        job = {"command": "python3 a.py", "cwd": str(self.job), "peak": 1}
+        with mock.patch.object(b, "only_one", lambda folder: contextlib.nullcontext()), mock.patch.object(b, "frozen_job", lambda folder: (job, True)), \
+                mock.patch.object(b, "run_remote", return_value=0) as there, mock.patch.object(b, "remember_peak"), mock.patch.object(b, "close_job") as closed, \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(b.main(["finish", "--gpu", "x"]), 0)
+        self.assertEqual(there.call_args[0][2:], ("colab", (), True, job))
+        closed.assert_called_once()
+
     @unittest.skipUnless(os.environ.get("BORROWRAM_TEST_MACHINE"), "set BORROWRAM_TEST_MACHINE to test a real one")
     def test_own_machine(self):
         (self.job / "a.py").write_text("print(open('in.txt').read()); open('kết quả.bin', 'wb').write(bytes(range(256)) * 9000); raise SystemExit(7)")

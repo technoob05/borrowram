@@ -38,6 +38,7 @@ jobs:
       - uses: actions/checkout@v5
       - run: python3 proofs/lifecycle.py
       - run: python3 proofs/rescue.py
+      - run: docker pull -q python:3.13 && python3 proofs/kaggle_stand_in.py
       - run: |
           curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           cd proofs && ~/.elan/bin/lean Merge.lean | tee out.txt
