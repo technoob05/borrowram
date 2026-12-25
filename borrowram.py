@@ -858,12 +858,14 @@ def on_kaggle(job, pack, back, minutes, note, config):
 
 
 OWN = r'''
+{
 [ -e /.dockerenv ] || [ -e /run/.containerenv ] || [ -n "$CODESPACES$BORROWRAM_DISPOSABLE" ] || { echo "@MARK@ refused"; exit 1; }
 command -v python3 >/dev/null && command -v timeout >/dev/null || { echo "@MARK@ python"; exit 1; }
 head -c @PACK@ > /tmp/borrowram-in.tar.gz
 head -c @BOOT@ > /tmp/borrowram-boot.py
 timeout -k 10 @SECONDS@ python3 /tmp/borrowram-boot.py < /dev/null
 echo; echo "@MARK@ $(wc -c < /tmp/borrowram-out.tar.gz)"; cat /tmp/borrowram-out.tar.gz; exit
+}
 '''
 
 
