@@ -29,7 +29,7 @@ DEFAULTS = {
     "low_memory_mb": 3000,
     "allow_public": False,
     "heavy": [
-        r"pytest", r"tox", r"cargo\s+(build|test|check|clippy|bench)", r"lake\s+(build|env|exe)", r"lean",
+        r"pytest", r"unittest", r"tox", r"cargo\s+(build|test|check|clippy|bench)", r"lake\s+(build|env|exe)", r"lean",
         r"go\s+(build|test|vet)", r"(npm|pnpm|yarn|bun)\s+(run\s+)?(build|test)", r"tsc", r"jest", r"vitest",
         r"make", r"ninja", r"cmake\s+--build", r"latexmk", r"mvn", r"(\./)?gradlew?", r"docker\s+build",
     ],
@@ -225,8 +225,8 @@ def push(root, *refs, check=True):
     return git(root, "-c", "core.hooksPath=/dev/null", "push", "--quiet", "origin", *refs, check=check)
 
 
-def wait_for_run(slug, branch, minutes):
-    started, link, last = time.time(), None, None
+def wait_for_run(slug, branch, minutes, resend):
+    started, link, last, resent = time.time(), None, None, False
     while time.time() - started < (minutes + 15) * 60:
         data, _ = gh("repos/%s/actions/runs?branch=%s&per_page=1" % (slug, branch))
         runs = (data or {}).get("workflow_runs", [])
@@ -239,7 +239,11 @@ def wait_for_run(slug, branch, minutes):
                 say("%s (%ds)" % (last.replace("_", " "), time.time() - started))
             if last == "completed":
                 return runs[0]
-        elif time.time() - started > 90:
+        elif not resent and time.time() - started > 30:
+            resent = True
+            say("GitHub has not started the job yet, sending it once more")
+            resend()
+        elif time.time() - started > 120:
             raise Stop("GitHub did not start the job. Check that Actions is on and that you have minutes left: https://github.com/%s/settings/actions" % slug)
         time.sleep(4)
     raise Stop("gave up waiting for the job")
@@ -299,14 +303,20 @@ def run(command, cwd, get=(), allow_public=False):
     say("sending %s to a GitHub machine" % command)
     started = time.time()
     finished = False
+    ref_there = "refs/heads/" + branch
+
+    def resend():
+        push(root, ":" + ref_there)
+        push(root, commit + ":" + ref_there)
+
     try:
-        push(root, "%s:refs/heads/%s" % (commit, branch))
-        final = wait_for_run(info["slug"], branch, config["timeout_minutes"])
+        push(root, commit + ":" + ref_there)
+        final = wait_for_run(info["slug"], branch, config["timeout_minutes"], resend)
         finished = True
         fetched = subprocess.run(["git", "-C", str(root), "fetch", "--quiet", "--no-tags", "origin", "+refs/heads/%s-out:refs/borrowram/out-%s" % (branch, branch[10:])], stderr=subprocess.PIPE)
         ref = "refs/borrowram/out-" + branch[10:]
         if fetched.returncode:
-            raise Stop("the job ended as '%s' with no result. See %s" % (final.get("conclusion"), final.get("html_url")))
+            raise Stop("the job ended as '%s' with no result. It may have used more memory or time than the machine has. See %s" % (final.get("conclusion"), final.get("html_url")))
         result = json.loads(git(root, "cat-file", "blob", ref + ":result.json"))
         sys.stdout.buffer.write(git(root, "cat-file", "blob", ref + ":log"))
         sys.stdout.flush()

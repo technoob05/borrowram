@@ -40,7 +40,8 @@ class Repo(unittest.TestCase):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text)
 
-    def fake_machine(self, slug, branch, minutes):
+    def fake_machine(self, slug, branch, minutes, resend):
+        resend()
         there = self.base / "machine"
         sh(self.base, "git", "clone", "-q", "-b", branch, str(self.origin), str(there))
         self.files_there = sh(there, "git", "ls-files").splitlines()
@@ -134,6 +135,14 @@ class Repo(unittest.TestCase):
         with self.assertRaises(b.Stop):
             self.go("true")
         self.assertEqual(self.branches, ["main"])
+
+    def test_job_is_sent_again_once(self):
+        clock, sent = [0], []
+        done = {"workflow_runs": [{"html_url": "x", "status": "completed", "conclusion": "success"}]}
+        with mock.patch.object(b.time, "time", lambda: clock[0]), mock.patch.object(b.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s)), \
+             mock.patch.object(b, "gh", lambda *a: (done if sent and clock[0] > 60 else {}, "")), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(b.wait_for_run("o/r", "x", 1, lambda: sent.append(1))["conclusion"], "success")
+        self.assertEqual(sent, [1])
 
     def ask_hook(self, command, free, opted=True):
         if opted:
