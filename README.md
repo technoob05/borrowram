@@ -96,12 +96,26 @@ They are not built in, because we have not tested them.
 | [Vercel Sandbox](https://vercel.com/docs/sandbox/pricing) | 5 CPU hours and 420 GB hours a month, 45 minutes at a time | 8 GB | Not stated there |
 | [Daytona](https://www.daytona.io/pricing) | $200 once | Not stated there | No |
 | [E2B](https://e2b.dev/pricing) | $100 once, 1 hour at a time | 8 GB | No, but some accounts must pay $5 to verify |
-| [Lightning AI](https://lightning.ai/pricing) | One CPU Studio, restarted every 4 hours | Not stated there | No, but a phone number |
 | [Modal](https://modal.com/pricing) | $30 a month | Not stated there | [Needed](https://modal.com/docs/guide/billing) |
 | [Hugging Face Jobs](https://huggingface.co/docs/hub/jobs-pricing) | None. 32 GB costs $0.03 an hour | 256 GB | Needs paid credit |
 | [Cloudflare Containers](https://developers.cloudflare.com/containers/platform/pricing/) | None. Part of the $5 plan | 12 GB | Paid plan |
 
 </details>
+
+### A free 16 GB machine from Lightning AI
+
+[Lightning AI](https://lightning.ai/pricing) gives one free machine with 4 cores and 16 GB, of which about 13 GB is free for your job. Its first 10 GB of storage is free. It must be restarted every 4 hours and sleeps when nobody uses it. A job takes about 10 seconds extra when the machine is awake, and over 3 minutes when it has to wake up. We used it without a card.
+
+Make a Studio called `borrowram` with the machine marked Free. Install the [`lightning` tool](https://lightning.ai/docs/platform/developers/reference/cli) and run `lightning login`, then `lightning studio ssh borrowram` once to make a key. Save this as `~/.config/lightning.sh`, with your own names, and make it executable:
+
+```sh
+#!/bin/sh
+export LIGHTNING_TEAMSPACE=OWNER/TEAMSPACE
+lightning studio start borrowram --machine cpu-4 </dev/null >/dev/null 2>&1 || exit 1
+exec ssh -i ~/.ssh/lightning_ed25519 -o UpdateHostKeys=no STUDIO_ID@ssh.lightning.ai docker run -q --rm -i python:3.13 bash
+```
+
+`cpu-4` is the free machine. `lightning ssh generate --name borrowram` prints the `STUDIO_ID`. Then add `"machines": {"lightning": "/full/path/to/lightning.sh"}` to your settings.
 
 ## Let Claude Code use it
 
@@ -187,7 +201,7 @@ borrowram demo
 ## Tested on real machines
 
 <details>
-<summary>Seventeen jobs, with the result and the time of each</summary>
+<summary>Twenty jobs, with the result and the time of each</summary>
 
 | Job | Where | Result | Total time |
 |---|---|---|---|
@@ -207,9 +221,12 @@ borrowram demo
 | Frozen on the laptop at 0.8 GB, finished with `--gpu` | Colab T4 | Passed | 22 s |
 | Five 6000 x 6000 matrix products | Colab CPU | Passed, 37.25 s of calculation | 63 s |
 | The same calculation | Colab T4 | Passed, 0.48 s of calculation | 19 s |
+| Job that fills 11.75 GB | Lightning AI | Passed | 19 s |
+| Frozen on the laptop at 0.8 GB, grew to 2.5 GB there | Lightning AI | Passed | 13 s |
+| Small job, with the machine asleep | Lightning AI | Passed | 202 s |
 | The 0.8 GB frozen job, when the first machine does not answer | Went on to the Windows PC | Passed | 15 s |
 
-Finishing a frozen job is tested on Colab, on GitHub Codespaces, over SSH and on the Windows PC, but not yet on Kaggle itself. There, [a test](proofs/kaggle_stand_in.py) runs every step with a stand-in for the Kaggle service on each change.
+Finishing a frozen job is tested on Colab, on GitHub Codespaces, on Lightning AI, over SSH and on the Windows PC, but not yet on Kaggle itself. There, [a test](proofs/kaggle_stand_in.py) runs every step with a stand-in for the Kaggle service on each change.
 
 </details>
 
