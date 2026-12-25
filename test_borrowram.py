@@ -468,6 +468,9 @@ class Remote(unittest.TestCase):
         self.assertEqual(ask("/Applications/Blender.app/Contents/MacOS/Blender -b -P s.py", 2000)[0], 2)
         self.assertEqual(ask("cat > a.sh <<'E'\nmake\nE\nls", 500)[0], 0)
         self.assertEqual(ask("cat > a.sh <<'E'\nls\nE\nmake", 500)[0], 2)
+        text = ask("cat > a.sh <<'E'\nls\nE\nmake", 500)[1]
+        self.assertIn("THE HEAVY STEP", text)
+        self.assertNotIn("cat > a.sh", text)
         self.assertEqual(ask("python3 small.py", 2000)[0], 0)
         self.assertEqual(ask("python3 small.py", 1000)[0], 2)
         self.assertEqual(ask("ls", 100)[0], 0)

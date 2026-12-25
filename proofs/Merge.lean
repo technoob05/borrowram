@@ -30,7 +30,7 @@ theorem place_keeps_local_work (fresh : Disk α → String → String) (free : �
         rw [e, s] at unsent
         exact unsent here
       simp [place, h, s, write, ne, here]
-    · have ne : q ≠ fresh d r.1 := by intro e; rw [e, free] at here; cases here
+    · have ne : q ≠ fresh d r.1 := by intro e; rw [e, free d r.1] at here; cases here
       simp [place, h, s, write, ne, here]
 
 theorem local_work_is_never_lost (fresh : Disk α → String → String) (free : ∀ (d : Disk α) (p : String), d (fresh d p) = none)

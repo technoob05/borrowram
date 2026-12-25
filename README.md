@@ -229,7 +229,7 @@ cd proofs && lean Merge.lean
 ```
 
 - **Your edits survive.** [`Merge.lean`](proofs/Merge.lean) proves it for the merge rule: whatever comes back, in any order, a file whose content was not sent keeps its content. It also proves that every result is saved somewhere. A test runs the real code through 24 cases, including an edit made at the last moment.
-- **Machines get released.** [`lifecycle.py`](proofs/lifecycle.py) tries every order of steps of three runs, with a kill at any step and one failed stop. In version 0.3.2 it finds two faults: a run could stop another run's machine, and a machine could stay on unnoticed. In 0.4.0 it finds none.
+- **Machines get released.** [`lifecycle.py`](proofs/lifecycle.py) tries every order of steps of three runs, with a kill at any step and one failed stop. With the rules of version 0.3.2 it finds two faults: a run could stop another run's machine, and a machine could stay on unnoticed. In 0.4.0 it finds none.
 
 Both check a model of the rules, not every line of Python. One gap is left: between the last look at a file and its replacement there is a moment, far below a second, in which an edit could be lost.
 
