@@ -24,7 +24,7 @@ from pathlib import Path
 
 VERSION = "0.5.0"
 CONFIG = ".borrowram.json"
-HOME_CONFIG = Path.home() / ".config" / "borrowram.json"
+HOME_CONFIG = Path(os.environ.get("BORROWRAM_CONFIG") or Path.home() / ".config" / "borrowram.json")
 PAUSE = Path.home() / ".cache" / "borrowram" / "paused-until"
 PEAKS = Path.home() / ".cache" / "borrowram" / "peaks.json"
 LEFT = Path.home() / ".cache" / "borrowram" / "left"

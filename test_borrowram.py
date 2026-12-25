@@ -648,7 +648,7 @@ print('last line')
         with contextlib.redirect_stderr(io.StringIO()):
             b.install(s, Path("/x/borrowram.py"), True)
             b.install(s, Path("/x/borrowram.py"), True)
-        self.assertEqual(json.loads(s.read_text())["sandbox"], {"enabled": True, "excludedCommands": ["borrowram run *", "borrowram transcribe *"]})
+        self.assertEqual(json.loads(s.read_text())["sandbox"], {"enabled": True, "excludedCommands": ["borrowram run *", "borrowram transcribe *", "borrowram finish *"]})
 
 
 if __name__ == "__main__":
