@@ -16,8 +16,8 @@
 
 Coding agents start builds, tests and scripts without checking whether your laptop can hold them. `borrowram` watches the job. If memory runs out, the job stops where it is, another machine runs it from the files as they were at the start, and the output, the exit code and the changed files come back to your folder. With Claude Code, it also remembers the command and sends it away at once when it would not fit again.
 
-<p align="center"><a href="https://github.com/technoob05/borrowram/blob/media/borrowram-film.mp4"><img src="assets/film.jpg" width="80%" alt="Watch the film: a ram freezes a job that is too heavy for a laptop and finishes it on another machine"></a><br>
-<b><a href="https://github.com/technoob05/borrowram/blob/media/borrowram-film.mp4">Watch the 73 second film</a></b>, with sound. Vertical: <a href="https://github.com/technoob05/borrowram/blob/media/borrowram-short.mp4">English</a>, <a href="https://github.com/technoob05/borrowram/blob/media/borrowram-short-vi.mp4">Tiếng Việt</a></p>
+<p align="center"><a href="https://cdn.jsdelivr.net/gh/technoob05/borrowram@media/borrowram-film.mp4"><img src="assets/film.jpg" width="80%" alt="Watch the film: a ram freezes a job that is too heavy for a laptop and finishes it on another machine"></a><br>
+<b><a href="https://cdn.jsdelivr.net/gh/technoob05/borrowram@media/borrowram-film.mp4">Watch the 73 second film</a></b>, with sound. Vertical: <a href="https://cdn.jsdelivr.net/gh/technoob05/borrowram@media/borrowram-short.mp4">English</a>, <a href="https://cdn.jsdelivr.net/gh/technoob05/borrowram@media/borrowram-short-vi.mp4">Tiếng Việt</a></p>
 
 <p align="center"><img src="assets/steps.svg" width="100%" alt="1. A job fills the memory. 2. It is frozen, not killed. 3. The ram finishes it on another machine."></p>
 
