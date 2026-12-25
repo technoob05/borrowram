@@ -32,7 +32,7 @@ borrowram demo
 
 ![borrowram demo: a job that grows to 8 GB is frozen at 1 GB on a laptop with 3.9 GB available and finished on a free Colab machine, 27 seconds for that part](demo/demo.svg)
 
-This is a real run. The demo job never uses more than about 1 GB on your laptop, sends nothing of yours and changes no settings.
+This is a real run. The demo job is stopped at 1 to 1.5 GB on your laptop, sends nothing of yours and changes no settings.
 
 ## How the rescue works
 
