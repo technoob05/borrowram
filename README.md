@@ -1,5 +1,7 @@
 # borrowram
 
+[![tests](https://github.com/technoob05/borrowram/actions/workflows/tests.yml/badge.svg)](https://github.com/technoob05/borrowram/actions/workflows/tests.yml)
+
 **Your laptop is out of memory. Free machines are not.**
 
 Coding agents start builds, renders and transcriptions without checking whether your laptop can hold them. `borrowram` checks first. When memory is low, it stops the heavy command and tells the agent to run it on a free Colab, Kaggle or GitHub machine. The output, the exit code and the changed files come back to your folder.
@@ -25,7 +27,7 @@ The demo holds 8 GB of memory on a free machine and brings one small file back. 
 | | Memory | GPU | Good for | Sign in with |
 |---|---|---|---|---|
 | Colab (default) | 12 GB | T4 with `--gpu` | Scripts, renders, transcription | `colab` command line tool |
-| Kaggle | 31 GB | Not used here | The largest jobs | `kaggle` command line tool |
+| Kaggle | 31 GB | Not used here | Data and machine learning jobs that need more memory | `kaggle` command line tool |
 | GitHub Actions | 8 GB private, 16 GB public | No | The repo's own builds and tests | `gh auth login` |
 
 Choose with `--on colab`, `--on kaggle` or `--on github`. Without `--on`, builds and tests in a repo with a `.borrowram.json` file go to GitHub and everything else goes to Colab.
@@ -41,7 +43,7 @@ borrowram init --everywhere --never ~/private-folder
 
 Claude may still ask before it sends a file. That is on purpose: you decide what leaves your laptop. To agree in advance, say this in your prompt. You can also put it in your own `CLAUDE.md`. We tested both:
 
-> When borrowram stops a heavy command, run the `borrowram` command it suggests without asking me. I agree to send the files that command needs to my Colab, Kaggle or GitHub account.
+> When borrowram stops a heavy command, run the `borrowram` command it suggests without asking me. I agree to send the files that command needs to my Colab or GitHub account.
 
 For Kaggle, install and sign in to the `kaggle` tool. For GitHub, run `gh auth login`.
 
@@ -133,13 +135,21 @@ We measured one extension process at 4.2 GB a few minutes before it crashed. Tha
 - **Live output** on Colab only. Kaggle and GitHub show it at the end.
 - **It cannot shrink an app that is already open.** `doctor` tells you which one to close.
 
+## Fair use
+
+These machines are free because their owners allow it, so use borrowram for single jobs that your laptop cannot hold.
+
+- **One person, one account.** [Colab forbids](https://research.google.com/colaboratory/faq.html) using several accounts to get around its limits, and Kaggle staff say they [ban for it](https://www.kaggle.com/discussions/product-feedback/505475). borrowram does not rotate accounts.
+- **No farms.** Do not use it for mining, web hosting or jobs that run all day.
+- **Your account is at stake.** Each service decides what counts as abuse. Read the terms of the service you choose.
+
 ## Safety
 
 - It refuses to send files that look like secrets, such as `.env`, private keys and common tokens. This check is simple and can miss things. Use `--never` for private folders.
 - If a job is killed halfway, the next `borrowram` command releases the Colab machine and deletes what was left on Kaggle or GitHub.
 - It refuses public repos on GitHub unless you allow it, because unsaved work would be visible for a short time.
 - Files from the other machine are only written inside the job's own folders.
-- GitHub's terms allow Actions for the project in that repo, not as a general free computer. That is why other jobs go to Colab or Kaggle.
+- GitHub's terms allow Actions for the project in that repo, not as a general free computer. That is why other jobs go to Colab by default.
 
 ## Other tools
 

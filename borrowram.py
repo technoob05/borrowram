@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 CONFIG = ".borrowram.json"
 HOME_CONFIG = Path.home() / ".config" / "borrowram.json"
 PAUSE = Path.home() / ".cache" / "borrowram" / "paused-until"
