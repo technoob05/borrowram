@@ -33,7 +33,7 @@ uv tool install git+https://github.com/technoob05/borrowram
 borrowram demo
 ```
 
-![borrowram demo: a job that grows to 8 GB is frozen at 1 GB on a laptop with 3.9 GB available and finished on a free Colab machine, 27 seconds for that part](demo/demo.svg)
+![borrowram demo: a job that grows to 8 GB is frozen at 1 GB on a laptop with 3.9 GB available and finished on a free Colab machine, 27 seconds for that part](demo/demo.gif)
 
 This is a real run. The demo job is stopped at 1 to 1.5 GB on your laptop, sends nothing of yours and changes no settings.
 
@@ -301,6 +301,12 @@ cd proofs && lean Merge.lean
 - **A frozen job is never lost or left running unseen.** [`rescue.py`](proofs/rescue.py) does the same for `guard`, `finish` and `thaw`, with a kill at any step. It finds a fault as soon as one of three rules is taken out, and none with all three.
 
 These check models of the rules, not every line of Python. One gap is left: between the last look at a file and its replacement there is a moment, far below a second, in which an edit could be lost.
+
+## More small tools for coding agents
+
+- [saidonce](https://github.com/technoob05/saidonce) gives Claude back the rules that a compaction summary dropped.
+- [babysat](https://github.com/technoob05/babysat) counts how often you type "continue", and why.
+- [boink](https://github.com/technoob05/boink) lets your own picture jump onto the screen when tests pass or fail.
 
 ## Licence
 
