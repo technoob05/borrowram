@@ -910,11 +910,24 @@ def on_kaggle(job, pack, back, minutes, note, config):
             elif out.exists():
                 print("\n".join(p.read_text(errors="replace")[-3000:] for p in out.glob("*.log")))
         finally:
-            if pushed:
-                kaggle("kernels", "delete", "-y", kernel)
-            if kaggle("datasets", "delete", "-y", full)[0]:
-                keep.append("not deleted yet")
-                say("Kaggle did not confirm the delete. The next borrowram command tries again. Check https://www.kaggle.com/datasets/" + full)
+            # Keep the cleanup journal until both deletes are acknowledged, including
+            # interruptions or a missing CLI. A successful dataset delete says nothing
+            # about whether the private kernel was deleted.
+            keep.append("not deleted yet")
+
+            def deleted(kind, name):
+                try:
+                    return kaggle(kind, "delete", "-y", name)[0] == 0
+                except Stop:
+                    return False
+
+            kernel_deleted = not pushed or deleted("kernels", kernel)
+            dataset_deleted = deleted("datasets", full)
+            if kernel_deleted and dataset_deleted:
+                keep.clear()
+            else:
+                left = ([] if kernel_deleted else ["https://www.kaggle.com/code/" + kernel]) + ([] if dataset_deleted else ["https://www.kaggle.com/datasets/" + full])
+                say("Kaggle did not confirm the delete. The next borrowram command tries again. Check " + ", ".join(left))
 
 
 OWN = r'''

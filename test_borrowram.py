@@ -204,6 +204,43 @@ class Repo(unittest.TestCase):
         self.assertEqual(len(data["hooks"]["PreToolUse"]), 2)
 
 
+class Cleanup(unittest.TestCase):
+    def test_kaggle_keeps_journal_if_either_delete_fails(self):
+        for failure in (None, "kernels", "datasets", "missing-cli"):
+            with self.subTest(failure=failure):
+                calls = []
+                journal = []
+
+                def fake(words, **kwargs):
+                    pair = tuple(words[1:3])
+                    calls.append(pair)
+                    if pair == ("kernels", "delete") and failure == "missing-cli":
+                        raise FileNotFoundError("fixture")
+                    out = {("config", "view"): "username: fixture",
+                           ("datasets", "status"): "ready",
+                           ("kernels", "push"): "successfully pushed",
+                           ("kernels", "status"): "complete"}.get(pair, "")
+                    code = int(pair[1] == "delete" and pair[0] == failure)
+                    return subprocess.CompletedProcess(words, code, out)
+
+                @contextlib.contextmanager
+                def remember(*commands):
+                    self.assertEqual([tuple(words[1:3]) for words in commands],
+                                     [("kernels", "delete"), ("datasets", "delete")])
+                    yield journal
+
+                with mock.patch.object(Path, "mkdir"), mock.patch.object(Path, "write_text"), \
+                     mock.patch.object(Path, "exists", return_value=False), mock.patch.object(os, "rename"), \
+                     mock.patch.object(b, "remember", remember), mock.patch.object(subprocess, "run", side_effect=fake), \
+                     contextlib.redirect_stderr(io.StringIO()) as err:
+                    b.on_kaggle({"setup": ""}, "/synthetic/pack", "/synthetic/back", 1, "fixture", b.DEFAULTS)
+                self.assertEqual(calls[-2:], [("kernels", "delete"), ("datasets", "delete")])
+                self.assertEqual(bool(journal), failure is not None)
+                self.assertEqual("next borrowram command tries again" in err.getvalue(), failure is not None)
+                self.assertEqual("kaggle.com/code/" in err.getvalue(), failure in ("kernels", "missing-cli"))
+                self.assertEqual("kaggle.com/datasets/" in err.getvalue(), failure == "datasets")
+
+
 class Remote(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
